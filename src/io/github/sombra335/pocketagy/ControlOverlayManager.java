@@ -85,6 +85,7 @@ public class ControlOverlayManager {
     private float pulseAlpha = 1.0f;
     private float spinPhase = 0.0f;
     private float blinkIntensity = 0.0f;
+    private boolean captureOnlyMode = false;
 
     private final Runnable autoHideRunnable = () -> {
         if (!alwaysOnMode) {
@@ -188,6 +189,8 @@ public class ControlOverlayManager {
                 return;
             }
             final boolean wasShowing = showing;
+            captureOnlyMode = (!wasShowing && !alwaysOnMode);
+            blinkIntensity = 1.0f;
             int resolvedDisplay = resolveTargetDisplayId(displayId);
             if (!wasShowing || borderView == null || resolvedDisplay != attachedDisplayId) {
                 targetDisplayId = resolvedDisplay;
@@ -205,6 +208,7 @@ public class ControlOverlayManager {
             currentLabel = cleanLabel(label, "Capturing screen");
             updatePillAppearance();
             triggerBlinkAnimation(() -> {
+                captureOnlyMode = false;
                 if (wasShowing || alwaysOnMode) {
                     currentLabel = previousLabel;
                     updatePillAppearance();
@@ -477,13 +481,15 @@ public class ControlOverlayManager {
             blinkAnimator = null;
         }
         blinkIntensity = 0f;
+        captureOnlyMode = false;
     }
 
     private void triggerBlinkAnimation(final Runnable onComplete) {
         if (blinkAnimator != null) {
             blinkAnimator.cancel();
         }
-        blinkAnimator = ValueAnimator.ofFloat(0f, 1f, 1f, 1f, 0.7f, 0f);
+        blinkIntensity = 1.0f;
+        blinkAnimator = ValueAnimator.ofFloat(1f, 1f, 1f, 0.85f, 0.25f);
         blinkAnimator.setDuration(1600);
         blinkAnimator.addUpdateListener(anim -> {
             blinkIntensity = (Float) anim.getAnimatedValue();
@@ -539,15 +545,16 @@ public class ControlOverlayManager {
             borderPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
 
             // Pure white-only flash on screenshot or UI dump (no colored segments underneath)
-            if (blinkIntensity > 0.15f) {
+            if (captureOnlyMode || blinkIntensity > 0.15f) {
+                float alphaScale = Math.max(0f, Math.min(1f, blinkIntensity));
                 blinkPaint.setColor(CAPTURE_BLINK_GLOW);
                 blinkPaint.setStrokeWidth(strokePx * 2.8f);
-                blinkPaint.setAlpha(Math.round(135 * blinkIntensity));
+                blinkPaint.setAlpha(Math.round(135 * alphaScale));
                 canvas.drawPath(borderPath, blinkPaint);
 
                 blinkPaint.setColor(CAPTURE_BLINK_COLOR);
                 blinkPaint.setStrokeWidth(strokePx * 1.35f);
-                blinkPaint.setAlpha(Math.round(255 * blinkIntensity));
+                blinkPaint.setAlpha(Math.round(255 * alphaScale));
                 canvas.drawPath(borderPath, blinkPaint);
                 return;
             }
