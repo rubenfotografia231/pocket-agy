@@ -467,7 +467,8 @@ public class MainActivity extends Activity {
         cardAdb.addView(makeCardDesc(
             "1. Tap 'Open Developer Options' (use Split Screen or DeX side-by-side).\n" +
             "2. Enable 'Wireless debugging' → tap 'Pair device with pairing code'.\n" +
-            "3. Ports auto-detect when active — enter the 6-digit code and tap Pair & Connect."
+            "3. Ports auto-detect when active — enter the 6-digit code and tap Pair & Connect.\n" +
+            "4. Tap 'Enable Mobile-Data ADB (tcpip 5555)' to keep phone control working off Wi-Fi until reboot."
         ));
 
         Button openDevBtn = makeSecondaryBtn("Open Developer Options");
@@ -499,6 +500,10 @@ public class MainActivity extends Activity {
         Button pairConnectBtn = makePrimaryBtn("Pair & Connect Phone Control");
         pairConnectBtn.setOnClickListener(v -> runAdbPairOrConnect(false));
         cardAdb.addView(pairConnectBtn);
+
+        Button mobileAdbBtn = makeSecondaryBtn("Enable Mobile-Data ADB (tcpip 5555) & Anti-Kill");
+        mobileAdbBtn.setOnClickListener(v -> runMobileDataAdbSetup());
+        cardAdb.addView(mobileAdbBtn);
 
         settingsAdbOutput = new TextView(this);
         settingsAdbOutput.setTextColor(Color.parseColor("#94A3B8"));
@@ -616,6 +621,45 @@ public class MainActivity extends Activity {
                 handler.post(() -> {
                     settingsAdbOutput.setTextColor(Color.parseColor(ok ? "#34D399" : "#F87171"));
                     settingsAdbOutput.setText(out.isEmpty() ? "No output" : out);
+                    checkAdbStatusAsync();
+                });
+            } catch (Exception e) {
+                handler.post(() -> {
+                    settingsAdbOutput.setTextColor(Color.parseColor("#F87171"));
+                    settingsAdbOutput.setText("Error: " + e.getMessage());
+                });
+            }
+        }).start();
+    }
+
+    private void runMobileDataAdbSetup() {
+        String cp = settingsConnPort.getText().toString().replaceAll("[^0-9]", "");
+        if (cp.isEmpty() || cp.length() > 5) cp = "5555";
+        final String currentPort = cp;
+
+        settingsAdbOutput.setVisibility(View.VISIBLE);
+        settingsAdbOutput.setTextColor(Color.parseColor("#8AB4F8"));
+        settingsAdbOutput.setText("Enabling persistent tcpip 5555 & anti-kill...");
+
+        new Thread(() -> {
+            try {
+                String out = EngineManager.enableMobileDataAdbAndOptimize(this, currentPort).trim();
+                boolean authorized = out.contains("127.0.0.1:5555\tdevice");
+                boolean unauth = out.contains("unauthorized");
+                boolean switched = out.contains("restarting in TCP mode port: 5555") || authorized;
+                if (switched) {
+                    prefs.edit().putString(KEY_ADB_PORT, "5555").apply();
+                }
+                handler.post(() -> {
+                    if (switched) {
+                        settingsConnPort.setText("5555");
+                    }
+                    String msg = out.isEmpty() ? "Done" : out;
+                    if (unauth) {
+                        msg += "\n\nTip: Tap 'Always allow' on the USB debugging prompt, then tap Reconnect.";
+                    }
+                    settingsAdbOutput.setTextColor(Color.parseColor(authorized ? "#34D399" : (switched ? "#FBBF24" : "#F87171")));
+                    settingsAdbOutput.setText(msg);
                     checkAdbStatusAsync();
                 });
             } catch (Exception e) {

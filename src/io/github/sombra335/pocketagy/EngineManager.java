@@ -292,6 +292,45 @@ public class EngineManager {
         return runProotAndCapture(ctx, "adb devices");
     }
 
+    public static String enableMobileDataAdbAndOptimize(Context ctx, String currentPort) throws Exception {
+        String cPort = currentPort != null ? currentPort.replaceAll("[^0-9]", "") : "";
+        if (cPort.isEmpty() || cPort.length() > 5) cPort = "5555";
+
+        String devicesOut = runProotAndCapture(ctx, "adb devices");
+        String target = findConnectedLoopbackTarget(devicesOut, cPort);
+        if (target == null) {
+            runProotAndCapture(ctx, "adb connect 127.0.0.1:" + cPort);
+            devicesOut = runProotAndCapture(ctx, "adb devices");
+            target = findConnectedLoopbackTarget(devicesOut, cPort);
+        }
+        if (target == null) {
+            return "No authorized self-ADB device found. Pair & Connect Wireless Debugging first.\n" + devicesOut.trim();
+        }
+
+        String cmd =
+            "adb -s " + target + " shell \"/system/bin/device_config put activity_manager max_phantom_processes 2147483647; " +
+            "settings put global settings_enable_monitor_phantom_procs false\" 2>&1 || true; " +
+            "adb -s " + target + " tcpip 5555 2>&1; " +
+            "sleep 2; " +
+            "adb connect 127.0.0.1:5555 2>&1; " +
+            "adb devices";
+        return runProotAndCapture(ctx, cmd);
+    }
+
+    private static String findConnectedLoopbackTarget(String devicesOut, String preferredPort) {
+        String preferred = "127.0.0.1:" + preferredPort;
+        String fallback = null;
+        for (String line : devicesOut.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("127.0.0.1:") && trimmed.endsWith("\tdevice")) {
+                String serial = trimmed.split("\\s+")[0];
+                if (serial.equals(preferred)) return serial;
+                if (fallback == null) fallback = serial;
+            }
+        }
+        return fallback;
+    }
+
     private interface DownloadProgress {
         void onPercent(int pct);
     }

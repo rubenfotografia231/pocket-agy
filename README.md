@@ -13,16 +13,18 @@ Pocket AGY lets you run an ARM64 Linux CLI agent (`agy`) locally on an Android p
 - **Wi-Fi & Mobile Data:** Works over both Wi-Fi and Mobile Data.
 - **Wireless ADB Discovery & Self-Control:** Includes an in-app step-by-step Wireless Debugging tutorial, automatic mDNS port discovery (`NsdManager`), and an auto-generated `~/.gemini/GEMINI.md` context file so the agent knows it is running on an Android device.
 
-## 5-Minute Setup (No PC Required)
+## 5-Minute Setup (100% Zero-PC)
 
-1. Build or install `pocket-agy.apk` on an ARM64 Android phone (Android 8.0+).
+1. Download **`pocket-agy-v1.0.0-arm64.apk`** from **Releases** and install it on any ARM64 Android phone (Android 8.0+).
 2. Open **Pocket AGY** and tap **Install Engine** (~35 MB download).
 3. Tap **Sign in with Google**, select your account in the browser, and paste the authorization code to verify.
-4. *(Optional)* Follow **Phone Control (Wireless ADB)** in Setup or **Settings** to pair self-ADB (`127.0.0.1`) without a PC.
-5. Tap **Launch Workspace**.
+4. Tap **Launch Workspace**.
 
-### Optional: Persistent Self-ADB on Mobile Data
-Android's built-in Wireless Debugging turns off when Wi-Fi disconnects. If you connect once to a PC over USB/Wi-Fi and run `adb tcpip 5555`, `adbd` remains reachable on `127.0.0.1:5555` over Mobile Data until the device reboots.
+### Optional: Full Phone Control & Mobile Data (No PC Required)
+1. Open **Settings → Phone Control (Wireless ADB)** inside Pocket AGY.
+2. Tap **Open Developer Options** (Split Screen or DeX side-by-side helps), enable **Wireless debugging**, and tap **Pair device with pairing code**.
+3. Ports auto-detect in Settings — enter the 6-digit code and tap **Pair & Connect Phone Control**.
+4. Tap **Enable Mobile-Data ADB (tcpip 5555) & Anti-Kill** (tap *Always allow* if prompted, then **Reconnect**). This disables Android's Phantom Process Killer and keeps self-ADB active on `127.0.0.1:5555` even when switching off Wi-Fi to Mobile Data (until reboot).
 
 ## Building from Source (Windows + Android SDK)
 
@@ -32,10 +34,10 @@ Requires JDK 11+ and Android SDK (`build-tools` + `platforms`) installed locally
 .\build.ps1
 ```
 
-The signed APK is output to `dist\pocket-agy.apk`. On Samsung devices, install with `--user 0` to avoid Dual Messenger duplication:
+The signed APK is output to `dist\pocket-agy-v1.0.0-arm64.apk`. On Samsung devices, install with `--user 0` to avoid Dual Messenger duplication:
 
 ```powershell
-adb install --user 0 -r .\dist\pocket-agy.apk
+adb install --user 0 -r .\dist\pocket-agy-v1.0.0-arm64.apk
 ```
 
 ## License

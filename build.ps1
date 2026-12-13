@@ -72,14 +72,14 @@ Write-Host "6. Aligning & signing APK..."
 & "$BuildTools\zipalign.exe" -f 4 "$BuildDir\unsigned.apk" "$BuildDir\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
-$Keystore = "$env:USERPROFILE\.android\debug.keystore"
+$Keystore = "$env:USERPROFILE\.android\pocket-agy-release.keystore"
 if (-not (Test-Path $Keystore)) {
     New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.android" | Out-Null
-    & keytool -genkeypair -v -keystore $Keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+    & keytool -genkeypair -v -keystore $Keystore -storepass pocketagy -alias pocketagy -keypass pocketagy -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Pocket AGY,O=Pocket AGY,C=US"
 }
 
-$OutApk = "$DistDir\pocket-agy.apk"
-& "$BuildTools\apksigner.bat" sign --ks $Keystore --ks-pass pass:android --key-pass pass:android --out $OutApk "$BuildDir\aligned.apk"
+$OutApk = "$DistDir\pocket-agy-v1.0.0-arm64.apk"
+& "$BuildTools\apksigner.bat" sign --ks $Keystore --ks-pass pass:pocketagy --key-pass pass:pocketagy --out $OutApk "$BuildDir\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 
 Write-Host "Built successfully: $OutApk"
