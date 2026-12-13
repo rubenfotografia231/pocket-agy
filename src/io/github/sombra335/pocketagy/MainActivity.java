@@ -110,9 +110,11 @@ public class MainActivity extends Activity {
     private Switch settingsOverlayPillSwitch;
     private Switch settingsCaptureFlashSwitch;
     private TextView settingsStorageBadge;
+    private Button settingsGrantStorageBtn;
     private boolean lastStorageGranted = false;
     private Button tabAgentBtn, tabOverlayBtn, tabAppsBtn, tabAdbBtn;
     private LinearLayout cardAgent, cardAdb, cardOverlay, cardApps, cardShared, cardPerms, cardMore;
+    private LinearLayout manualPairingContainer;
     private int activeSettingsTab = 0;
     private Switch settingsRestrictAppsSwitch;
     private EditText settingsAppSearchInput;
@@ -120,7 +122,6 @@ public class MainActivity extends Activity {
     private LinearLayout settingsAppListContainer;
     private java.util.List<AppEntry> installedAppsCache = new java.util.ArrayList<>();
     private final java.util.Set<String> allowedAppsSet = new java.util.HashSet<>();
-    private Button permAutoBtn, permAskBtn, permStrictBtn;
     private Switch settingsAcceptEditsSwitch;
     private Switch settingsAutoArtifactsSwitch;
     private Switch settingsAllowOutsideSwitch;
@@ -539,53 +540,57 @@ public class MainActivity extends Activity {
         cardAdb.addView(settingsAdbBadge);
 
         cardAdb.addView(makeCardDesc(
-            "1. Tap 'Open Developer Options' (use Split Screen or DeX side-by-side).\n" +
-            "2. Enable 'Wireless debugging' → tap 'Pair device with pairing code'.\n" +
-            "3. Ports auto-detect when active — enter the 6-digit code and tap Pair & Connect.\n" +
-            "4. Tap 'Enable Mobile-Data ADB (tcpip 5555)' to keep phone control working off Wi-Fi until reboot."
+            "1. Tap 'Start Wireless Pairing' below, turn on Wireless debugging, and tap 'Pair device with pairing code'.\n" +
+            "2. Pull down your notifications, type the 6-digit code, and tap Send."
         ));
 
-        Button openDevBtn = makeSecondaryBtn("Open Developer Options (+ Pairing Notification)");
+        Button openDevBtn = makePrimaryBtn("Start Wireless Pairing");
         openDevBtn.setOnClickListener(v -> openDeveloperOptions());
         cardAdb.addView(openDevBtn);
 
-        Button showPairNotifBtn = makeSecondaryBtn("Show Pairing Code Notification");
-        showPairNotifBtn.setOnClickListener(v -> {
-            startAdbDiscovery();
-            PairingNotificationHelper.showPairingInputNotification(this, 0);
-            Toast.makeText(this, "Check your notification shade to enter the 6-digit code.", Toast.LENGTH_SHORT).show();
-        });
-        cardAdb.addView(showPairNotifBtn);
+        Button mobileAdbBtn = makeSecondaryBtn("Enable Mobile-Data Control (No Wi-Fi needed)");
+        mobileAdbBtn.setOnClickListener(v -> runMobileDataAdbSetup());
+        cardAdb.addView(mobileAdbBtn);
 
         settingsNsdHint = new TextView(this);
-        settingsNsdHint.setText("Listening for Wireless Debugging ports on local network...");
-        settingsNsdHint.setTextColor(Color.parseColor("#8AB4F8"));
+        settingsNsdHint.setText("Listening for Wireless Debugging ports...");
+        settingsNsdHint.setTextColor(Color.parseColor("#A78BFA"));
         settingsNsdHint.setTextSize(12f);
         settingsNsdHint.setPadding(0, dp(10), 0, dp(2));
         cardAdb.addView(settingsNsdHint);
 
-        cardAdb.addView(makeFieldLabel("Pairing Port (leave blank if already paired)"));
+        Button toggleManualBtn = makeSecondaryBtn("Manual Pairing (Advanced) ▾");
+        cardAdb.addView(toggleManualBtn);
+
+        manualPairingContainer = new LinearLayout(this);
+        manualPairingContainer.setOrientation(LinearLayout.VERTICAL);
+        manualPairingContainer.setVisibility(View.GONE);
+
+        manualPairingContainer.addView(makeFieldLabel("Pairing Port (leave blank if already paired)"));
         settingsPairPort = makeInput("e.g. 39231");
         settingsPairPort.setInputType(InputType.TYPE_CLASS_NUMBER);
-        cardAdb.addView(settingsPairPort);
+        manualPairingContainer.addView(settingsPairPort);
 
-        cardAdb.addView(makeFieldLabel("6-Digit Pairing Code"));
+        manualPairingContainer.addView(makeFieldLabel("6-Digit Pairing Code"));
         settingsPairCode = makeInput("e.g. 940381");
         settingsPairCode.setInputType(InputType.TYPE_CLASS_NUMBER);
-        cardAdb.addView(settingsPairCode);
+        manualPairingContainer.addView(settingsPairCode);
 
-        cardAdb.addView(makeFieldLabel("Connection Port (5555 if tcpip enabled, or Wireless port)"));
+        manualPairingContainer.addView(makeFieldLabel("Connection Port (5555 if tcpip enabled, or Wireless port)"));
         settingsConnPort = makeInput("e.g. 5555");
         settingsConnPort.setInputType(InputType.TYPE_CLASS_NUMBER);
-        cardAdb.addView(settingsConnPort);
+        manualPairingContainer.addView(settingsConnPort);
 
-        Button pairConnectBtn = makePrimaryBtn("Pair & Connect Phone Control");
+        Button pairConnectBtn = makePrimaryBtn("Pair & Connect Manually");
         pairConnectBtn.setOnClickListener(v -> runAdbPairOrConnect(false));
-        cardAdb.addView(pairConnectBtn);
+        manualPairingContainer.addView(pairConnectBtn);
+        cardAdb.addView(manualPairingContainer);
 
-        Button mobileAdbBtn = makeSecondaryBtn("Enable Mobile-Data ADB (tcpip 5555) & Anti-Kill");
-        mobileAdbBtn.setOnClickListener(v -> runMobileDataAdbSetup());
-        cardAdb.addView(mobileAdbBtn);
+        toggleManualBtn.setOnClickListener(v -> {
+            boolean show = manualPairingContainer.getVisibility() != View.VISIBLE;
+            manualPairingContainer.setVisibility(show ? View.VISIBLE : View.GONE);
+            toggleManualBtn.setText(show ? "Manual Pairing (Advanced) ▴" : "Manual Pairing (Advanced) ▾");
+        });
 
         settingsAdbOutput = new TextView(this);
         settingsAdbOutput.setTextColor(Color.parseColor("#94A3B8"));
@@ -761,39 +766,29 @@ public class MainActivity extends Activity {
             "Common folder at /sdcard/PocketAGY (mapped to /root/shared inside proot) so both you and Pocket AGY can easily save and open files."
         ));
         LinearLayout sharedBtnRow = makeChipRow();
-        Button grantStorageBtn = makeChipBtn("Grant Storage Access", v -> requestStorageAccess());
-        Button openSharedBtn = makeChipBtn("Open /sdcard/PocketAGY", v -> openSharedFolder());
-        sharedBtnRow.addView(grantStorageBtn, chipLp(true));
+        settingsGrantStorageBtn = makeChipBtn("Grant Storage Access", v -> requestStorageAccess());
+        Button openSharedBtn = makeChipBtn("Open Shared Folder", v -> openSharedFolder());
+        sharedBtnRow.addView(settingsGrantStorageBtn, chipLp(true));
         sharedBtnRow.addView(openSharedBtn, chipLp(false));
         cardShared.addView(sharedBtnRow);
         content.addView(cardShared);
 
         // Card 4: Auto-Accept & Agent Permissions
         cardPerms = makeCard();
-        cardPerms.addView(makeCardTitle("Auto-Accept & Agent Permissions"));
+        cardPerms.addView(makeCardTitle("Permissions & Auto-Accept"));
         cardPerms.addView(makeCardDesc(
-            "Configure how Pocket AGY CLI (`agy`) handles terminal commands, file edits, and plan reviews."
+            "Choose whether Pocket AGY runs actions automatically or asks you first."
         ));
 
         LinearLayout presetRow = makeChipRow();
-        Button handsFreeBtn = makeChipBtn("Hands-Free (Auto-Accept)", v -> applyPermissionPreset(true));
+        Button handsFreeBtn = makeChipBtn("Hands-Free (Auto)", v -> applyPermissionPreset(true));
         Button safePresetBtn = makeChipBtn("Safe (Ask First)", v -> applyPermissionPreset(false));
         presetRow.addView(handsFreeBtn, chipLp(true));
         presetRow.addView(safePresetBtn, chipLp(false));
         cardPerms.addView(presetRow);
 
-        cardPerms.addView(makeFieldLabel("Command & Tool Execution"));
-        LinearLayout permRow = makeChipRow();
-        permAutoBtn = makeChipBtn("Auto-Accept", v -> setToolPermission("always-proceed"));
-        permAskBtn = makeChipBtn("Ask Review", v -> setToolPermission("request-review"));
-        permStrictBtn = makeChipBtn("Strict", v -> setToolPermission("strict"));
-        permRow.addView(permAutoBtn, chipLp(true));
-        permRow.addView(permAskBtn, chipLp(true));
-        permRow.addView(permStrictBtn, chipLp(false));
-        cardPerms.addView(permRow);
-
         settingsAcceptEditsSwitch = new Switch(this);
-        settingsAcceptEditsSwitch.setText("Auto-accept file edits (accept-edits)");
+        settingsAcceptEditsSwitch.setText("Auto-accept file edits");
         settingsAcceptEditsSwitch.setTextColor(Color.parseColor("#CBD5E1"));
         settingsAcceptEditsSwitch.setTextSize(13f);
         settingsAcceptEditsSwitch.setPadding(0, dp(12), 0, dp(6));
@@ -813,37 +808,20 @@ public class MainActivity extends Activity {
         settingsAllowOutsideSwitch.setPadding(0, dp(6), 0, dp(10));
         cardPerms.addView(settingsAllowOutsideSwitch);
 
-        Button applyPermsBtn = makePrimaryBtn("Apply & Sync CLI Settings");
+        Button applyPermsBtn = makePrimaryBtn("Save & Sync Agent");
         applyPermsBtn.setOnClickListener(v -> applyCliSettingsNow());
         cardPerms.addView(applyPermsBtn);
         content.addView(cardPerms);
 
-        // Card 5: Account & Troubleshooting
+        // Card 5: Help & Account
         cardMore = makeCard();
-        cardMore.addView(makeCardTitle("Account & Troubleshooting"));
-
-        Button syncSkillsBtn = makeSecondaryBtn("Sync Android Skills & Phone Memory");
-        syncSkillsBtn.setOnClickListener(v -> new Thread(() -> {
-            try {
-                EngineManager.writePhoneMemory(this, getDeviceName(), prefs.getString(KEY_ADB_PORT, "5555"));
-                EngineManager.installAdbOverlayWrapper(this);
-                EngineManager.installAndroidSkills(this);
-                handler.post(() -> Toast.makeText(this, "Synced 3 Android skills & GEMINI.md!", Toast.LENGTH_SHORT).show());
-            } catch (Exception e) {
-                handler.post(() -> Toast.makeText(this, "Sync failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
-            }
-        }).start());
-        cardMore.addView(syncSkillsBtn);
-
-        Button browserBtn = makeSecondaryBtn("Open in Browser (Use Phone Google Account)");
-        browserBtn.setOnClickListener(v -> openInCustomTab(ANTIGRAVITY_URL));
-        cardMore.addView(browserBtn);
+        cardMore.addView(makeCardTitle("Help & Account"));
 
         Button logsBtn = makeSecondaryBtn("View Agent Logs");
         logsBtn.setOnClickListener(v -> showLogsDialog());
         cardMore.addView(logsBtn);
 
-        Button setupBtn = makeSecondaryBtn("Open Setup Wizard (Switch Account / Reinstall)");
+        Button setupBtn = makeSecondaryBtn("Setup Wizard (Switch Account / Reinstall)");
         setupBtn.setOnClickListener(v -> {
             closeSettingsView();
             workspaceView.setVisibility(View.GONE);
@@ -1105,8 +1083,11 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 EngineManager.syncCliSettings(this, toolPerm, agentMode, artifactPolicy, allowOutside);
+                EngineManager.writePhoneMemory(this, getDeviceName(), prefs.getString(KEY_ADB_PORT, "5555"));
+                EngineManager.installAdbOverlayWrapper(this);
+                EngineManager.installAndroidSkills(this);
                 handler.post(() -> {
-                    Toast.makeText(this, "CLI settings synced!", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Settings & skills synced!", Toast.LENGTH_SHORT).show();
                     if (DaemonService.isRunning()) {
                         stopDaemonService();
                         handler.postDelayed(this::startDaemonService, 600);
@@ -1157,7 +1138,10 @@ public class MainActivity extends Activity {
             settingsStorageBadge.setText(storageOk
                 ? "Storage access: ● Granted ✓ (/root/shared active)"
                 : "Storage access: ● Not granted (tap below to enable)");
-            settingsStorageBadge.setTextColor(Color.parseColor(storageOk ? "#34D399" : "#FBBF24"));
+            settingsStorageBadge.setTextColor(Color.parseColor(storageOk ? "#10B981" : "#FBBF24"));
+        }
+        if (settingsGrantStorageBtn != null) {
+            settingsGrantStorageBtn.setVisibility(storageOk ? View.GONE : View.VISIBLE);
         }
 
         if (settingsOverlayPillSwitch != null) {
@@ -1166,11 +1150,6 @@ public class MainActivity extends Activity {
         if (settingsCaptureFlashSwitch != null) {
             settingsCaptureFlashSwitch.setChecked(prefs.getBoolean(DaemonService.KEY_OVERLAY_CAPTURE_FLASH, true));
         }
-
-        String perm = prefs.getString(DaemonService.KEY_TOOL_PERMISSION, "request-review");
-        styleChip(permAutoBtn, "always-proceed".equals(perm));
-        styleChip(permAskBtn, "request-review".equals(perm));
-        styleChip(permStrictBtn, "strict".equals(perm));
 
         if (settingsAcceptEditsSwitch != null) {
             settingsAcceptEditsSwitch.setChecked("accept-edits".equals(prefs.getString(DaemonService.KEY_AGENT_MODE, "")));

@@ -208,10 +208,12 @@ public class ControlOverlayManager {
             currentLabel = cleanLabel(label, "Capturing screen");
             updatePillAppearance();
             triggerBlinkAnimation(() -> {
-                captureOnlyMode = false;
                 if (wasShowing || alwaysOnMode) {
+                    captureOnlyMode = false;
+                    blinkIntensity = 0f;
                     currentLabel = previousLabel;
                     updatePillAppearance();
+                    invalidateBorder();
                 } else {
                     hideImmediate();
                 }
@@ -230,6 +232,8 @@ public class ControlOverlayManager {
         detachBorder();
         detachPill();
         showing = false;
+        blinkIntensity = 0f;
+        captureOnlyMode = false;
     }
 
     private int resolveTargetDisplayId(int requestedDisplayId) {
@@ -489,15 +493,24 @@ public class ControlOverlayManager {
             blinkAnimator.cancel();
         }
         blinkIntensity = 1.0f;
-        blinkAnimator = ValueAnimator.ofFloat(1f, 1f, 1f, 0.85f, 0.25f);
+        blinkAnimator = ValueAnimator.ofFloat(1f, 1f, 1f, 0.88f, 0.35f);
         blinkAnimator.setDuration(1600);
         blinkAnimator.addUpdateListener(anim -> {
             blinkIntensity = (Float) anim.getAnimatedValue();
             invalidateBorder();
             updatePillAppearance();
-            if (anim.getAnimatedFraction() >= 1.0f && onComplete != null) {
-                blinkIntensity = 0f;
-                onComplete.run();
+        });
+        blinkAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+            private boolean cancelled = false;
+            @Override
+            public void onAnimationCancel(android.animation.Animator animation) {
+                cancelled = true;
+            }
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                if (!cancelled && onComplete != null) {
+                    onComplete.run();
+                }
             }
         });
         blinkAnimator.start();
