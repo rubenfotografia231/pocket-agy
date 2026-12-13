@@ -248,8 +248,8 @@ public class EngineManager {
             "ARGS=\"$*\"\n" +
             "DISPLAY_ID=0\n" +
             "if printf '%s' \"$ARGS\" | grep -qE '(^|[[:space:]])(-d|--display)[[:space:]]+[0-9]+'; then\n" +
-            "  DISPLAY_ID=$(printf '%s' \"$ARGS\" | sed -nE 's/.*(^|[[:space:]])(-d|--display)[[:space:]]+([0-9]+).*/\\3/p' | head -n1)\n" +
-            "  [ -n \"$DISPLAY_ID\" ] || DISPLAY_ID=0\n" +
+            "  RAW_DID=$(printf '%s' \"$ARGS\" | sed -nE 's/.*(^|[[:space:]])(-d|--display)[[:space:]]+([0-9]+).*/\\3/p' | head -n1)\n" +
+            "  if [ -n \"$RAW_DID\" ] && [ \"${#RAW_DID}\" -le 4 ]; then DISPLAY_ID=\"$RAW_DID\"; else DISPLAY_ID=-1; fi\n" +
             "fi\n" +
             "case \"$ARGS\" in\n" +
             "  *\"screencap\"*)\n" +

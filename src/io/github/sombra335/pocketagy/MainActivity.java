@@ -16,8 +16,10 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -101,8 +103,14 @@ public class MainActivity extends Activity {
     private Button modeAutoBtn, modeAlwaysBtn, modeOffBtn;
     private Button colorBlueBtn, colorGreenBtn, colorAmberBtn, colorPurpleBtn;
     private Button thickThinBtn, thickMedBtn, thickThickBtn;
+    private Button spinAutoBtn, spinCwBtn, spinCcwBtn;
     private Switch settingsOverlayPillSwitch;
     private Switch settingsCaptureFlashSwitch;
+    private TextView settingsStorageBadge;
+    private boolean lastStorageGranted = false;
+    private Button tabAgentBtn, tabOverlayBtn, tabAdbBtn;
+    private LinearLayout cardAgent, cardAdb, cardOverlay, cardShared, cardPerms, cardMore;
+    private int activeSettingsTab = 0;
     private Button permAutoBtn, permAskBtn, permStrictBtn;
     private Switch settingsAcceptEditsSwitch;
     private Switch settingsAutoArtifactsSwitch;
@@ -399,6 +407,20 @@ public class MainActivity extends Activity {
         settingsView.addView(divider, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
+        // Clean 3-tab switcher for Settings
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setBackgroundColor(Color.parseColor("#11161F"));
+        tabBar.setPadding(dp(14), dp(6), dp(14), dp(10));
+        tabAgentBtn = makeChipBtn("Agent", v -> selectSettingsTab(0));
+        tabOverlayBtn = makeChipBtn("Overlay", v -> selectSettingsTab(1));
+        tabAdbBtn = makeChipBtn("ADB & Files", v -> selectSettingsTab(2));
+        tabBar.addView(tabAgentBtn, chipLp(true));
+        tabBar.addView(tabOverlayBtn, chipLp(true));
+        tabBar.addView(tabAdbBtn, chipLp(false));
+        settingsView.addView(tabBar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         settingsContent = new LinearLayout(this);
@@ -407,7 +429,7 @@ public class MainActivity extends Activity {
         LinearLayout content = settingsContent;
 
         // Card 1: Device & Agent
-        LinearLayout cardAgent = makeCard();
+        cardAgent = makeCard();
         cardAgent.addView(makeCardTitle("Device & Agent"));
 
         LinearLayout statusRow = new LinearLayout(this);
@@ -459,7 +481,7 @@ public class MainActivity extends Activity {
         content.addView(cardAgent);
 
         // Card 2: Phone Control (Wireless ADB)
-        LinearLayout cardAdb = makeCard();
+        cardAdb = makeCard();
         LinearLayout adbHeaderRow = new LinearLayout(this);
         adbHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
         adbHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -532,7 +554,7 @@ public class MainActivity extends Activity {
         content.addView(cardAdb);
 
         // Card 3: Screen Control Frame (Overlay)
-        LinearLayout cardOverlay = makeCard();
+        cardOverlay = makeCard();
         cardOverlay.addView(makeCardTitle("Screen Control Frame (Overlay)"));
 
         settingsOverlayBadge = new TextView(this);
@@ -541,7 +563,7 @@ public class MainActivity extends Activity {
         cardOverlay.addView(settingsOverlayBadge);
 
         cardOverlay.addView(makeCardDesc(
-            "Displays a control border only on the active screen (Phone or Samsung DeX): blue with moving stripes while clicking, amber while thinking/idle, and a cyan/white blink on screenshots or UI reads."
+            "Displays spinning alternating color segments on the active screen (Phone or Samsung DeX) + a draggable Stop pill: blue while acting, amber while thinking, and cyan blink on screenshots."
         ));
 
         settingsGrantOverlayBtn = makeSecondaryBtn("Grant Overlay Permission");
@@ -579,6 +601,16 @@ public class MainActivity extends Activity {
         thickRow.addView(thickMedBtn, chipLp(true));
         thickRow.addView(thickThickBtn, chipLp(false));
         cardOverlay.addView(thickRow);
+
+        cardOverlay.addView(makeFieldLabel("Spin Direction"));
+        LinearLayout spinRow = makeChipRow();
+        spinAutoBtn = makeChipBtn("Auto (CW/CCW)", v -> setOverlaySpin("auto"));
+        spinCwBtn = makeChipBtn("Clockwise", v -> setOverlaySpin("cw"));
+        spinCcwBtn = makeChipBtn("Anticlockwise", v -> setOverlaySpin("ccw"));
+        spinRow.addView(spinAutoBtn, chipLp(true));
+        spinRow.addView(spinCwBtn, chipLp(true));
+        spinRow.addView(spinCcwBtn, chipLp(false));
+        cardOverlay.addView(spinRow);
 
         settingsOverlayPillSwitch = new Switch(this);
         settingsOverlayPillSwitch.setText("Show floating status & Stop pill");
@@ -624,8 +656,12 @@ public class MainActivity extends Activity {
         content.addView(cardOverlay);
 
         // Card 3b: Common Shared Storage Folder
-        LinearLayout cardShared = makeCard();
+        cardShared = makeCard();
         cardShared.addView(makeCardTitle("Shared Phone Folder"));
+        settingsStorageBadge = new TextView(this);
+        settingsStorageBadge.setTextSize(12f);
+        settingsStorageBadge.setPadding(0, dp(2), 0, dp(6));
+        cardShared.addView(settingsStorageBadge);
         cardShared.addView(makeCardDesc(
             "Common folder at /sdcard/PocketAGY (mapped to /root/shared inside proot) so both you and Pocket AGY can easily save and open files."
         ));
@@ -638,7 +674,7 @@ public class MainActivity extends Activity {
         content.addView(cardShared);
 
         // Card 4: Auto-Accept & Agent Permissions
-        LinearLayout cardPerms = makeCard();
+        cardPerms = makeCard();
         cardPerms.addView(makeCardTitle("Auto-Accept & Agent Permissions"));
         cardPerms.addView(makeCardDesc(
             "Configure how Pocket AGY CLI (`agy`) handles terminal commands, file edits, and plan reviews."
@@ -688,7 +724,7 @@ public class MainActivity extends Activity {
         content.addView(cardPerms);
 
         // Card 5: Account & Troubleshooting
-        LinearLayout cardMore = makeCard();
+        cardMore = makeCard();
         cardMore.addView(makeCardTitle("Account & Troubleshooting"));
 
         Button syncSkillsBtn = makeSecondaryBtn("Sync Android Skills & Phone Memory");
@@ -739,6 +775,7 @@ public class MainActivity extends Activity {
         settingsConnPort.setText(savedPort);
         refreshSettingsStatus();
         refreshOverlayAndCliUi();
+        selectSettingsTab(activeSettingsTab);
         checkAdbStatusAsync();
         startAdbDiscovery();
 
@@ -749,9 +786,35 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        boolean nowStorage = hasAllFilesAccess();
+        if (nowStorage && !lastStorageGranted && DaemonService.isRunning()) {
+            stopDaemonService();
+            handler.postDelayed(this::startDaemonService, 600);
+            Toast.makeText(this, "Storage granted! Restarting agent to mount /root/shared…", Toast.LENGTH_SHORT).show();
+        }
+        lastStorageGranted = nowStorage;
         if (settingsView != null && settingsView.getVisibility() == View.VISIBLE) {
             refreshOverlayAndCliUi();
         }
+    }
+
+    private void selectSettingsTab(int tabIndex) {
+        activeSettingsTab = tabIndex;
+        styleChip(tabAgentBtn, tabIndex == 0);
+        styleChip(tabOverlayBtn, tabIndex == 1);
+        styleChip(tabAdbBtn, tabIndex == 2);
+        if (cardAgent != null) cardAgent.setVisibility(tabIndex == 0 ? View.VISIBLE : View.GONE);
+        if (cardPerms != null) cardPerms.setVisibility(tabIndex == 0 ? View.VISIBLE : View.GONE);
+        if (cardMore != null) cardMore.setVisibility(tabIndex == 0 ? View.VISIBLE : View.GONE);
+        if (cardOverlay != null) cardOverlay.setVisibility(tabIndex == 1 ? View.VISIBLE : View.GONE);
+        if (cardAdb != null) cardAdb.setVisibility(tabIndex == 2 ? View.VISIBLE : View.GONE);
+        if (cardShared != null) cardShared.setVisibility(tabIndex == 2 ? View.VISIBLE : View.GONE);
+    }
+
+    private void setOverlaySpin(String dir) {
+        prefs.edit().putString(DaemonService.KEY_OVERLAY_SPIN, dir).apply();
+        refreshOverlayAndCliUi();
+        sendOverlayAction(DaemonService.ACTION_REFRESH_OVERLAY);
     }
 
     private void openOverlayPermissionSettings() {
@@ -849,10 +912,24 @@ public class MainActivity extends Activity {
         styleChip(colorAmberBtn, "#FBBF24".equalsIgnoreCase(colorHex));
         styleChip(colorPurpleBtn, "#A78BFA".equalsIgnoreCase(colorHex));
 
-        int thick = prefs.getInt(DaemonService.KEY_OVERLAY_THICKNESS, 4);
+        int thick = prefs.getInt(DaemonService.KEY_OVERLAY_THICKNESS, 5);
         styleChip(thickThinBtn, thick <= 3);
         styleChip(thickMedBtn, thick > 3 && thick <= 6);
         styleChip(thickThickBtn, thick > 6);
+
+        String spinDir = prefs.getString(DaemonService.KEY_OVERLAY_SPIN, "auto");
+        styleChip(spinAutoBtn, "auto".equals(spinDir));
+        styleChip(spinCwBtn, "cw".equals(spinDir));
+        styleChip(spinCcwBtn, "ccw".equals(spinDir));
+
+        boolean storageOk = hasAllFilesAccess();
+        lastStorageGranted = storageOk;
+        if (settingsStorageBadge != null) {
+            settingsStorageBadge.setText(storageOk
+                ? "Storage access: ● Granted ✓ (/root/shared active)"
+                : "Storage access: ● Not granted (tap below to enable)");
+            settingsStorageBadge.setTextColor(Color.parseColor(storageOk ? "#34D399" : "#FBBF24"));
+        }
 
         if (settingsOverlayPillSwitch != null) {
             settingsOverlayPillSwitch.setChecked(prefs.getBoolean(DaemonService.KEY_OVERLAY_PILL, true));
@@ -1522,17 +1599,41 @@ public class MainActivity extends Activity {
         EngineManager.ensureSharedStorageDir();
     }
 
+    private boolean hasAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return Environment.isExternalStorageManager();
+        }
+        return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void openSharedFolder() {
         EngineManager.ensureSharedStorageDir();
         File dir = EngineManager.getSharedStorageDir();
+        Uri docUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3APocketAGY");
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(Uri.parse("content://com.android.externalstorage.documents/document/primary%3APocketAGY"), "vnd.android.document/directory");
+            intent.setDataAndType(docUri, "vnd.android.document/directory");
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
-        } catch (Exception e) {
-            Toast.makeText(this, "Shared folder: " + dir.getAbsolutePath(), Toast.LENGTH_LONG).show();
-        }
+            return;
+        } catch (Exception ignored) {}
+        try {
+            Intent myFiles = getPackageManager().getLaunchIntentForPackage("com.sec.android.app.myfiles");
+            if (myFiles != null) {
+                startActivity(myFiles);
+                Toast.makeText(this, "Open Internal storage -> PocketAGY", Toast.LENGTH_LONG).show();
+                return;
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                Intent tree = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                tree.putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri);
+                startActivity(tree);
+                return;
+            }
+        } catch (Exception ignored) {}
+        Toast.makeText(this, "Shared folder: " + dir.getAbsolutePath(), Toast.LENGTH_LONG).show();
     }
 
     private int dp(int v) {

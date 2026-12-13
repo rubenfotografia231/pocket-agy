@@ -42,6 +42,7 @@ public class DaemonService extends Service {
     public static final String KEY_OVERLAY_COLOR = "overlay_color";
     public static final String KEY_OVERLAY_THICKNESS = "overlay_thickness";
     public static final String KEY_OVERLAY_PILL = "overlay_pill";
+    public static final String KEY_OVERLAY_SPIN = "overlay_spin";
     public static final String KEY_OVERLAY_CAPTURE_FLASH = "overlay_capture_flash";
     public static final String KEY_TOOL_PERMISSION = "tool_permission";
     public static final String KEY_AGENT_MODE = "agent_mode";
@@ -169,9 +170,11 @@ public class DaemonService extends Service {
         } catch (Exception e) {
             color = Color.parseColor("#3B82F6");
         }
-        int thickness = p.getInt(KEY_OVERLAY_THICKNESS, 4);
+        int thickness = p.getInt(KEY_OVERLAY_THICKNESS, 5);
         boolean showPill = p.getBoolean(KEY_OVERLAY_PILL, true);
-        overlayManager.updateStyle(color, thickness, showPill);
+        String spinDir = p.getString(KEY_OVERLAY_SPIN, "auto");
+        boolean alwaysOn = "always".equals(p.getString(KEY_OVERLAY_MODE, "auto"));
+        overlayManager.updateStyle(color, thickness, showPill, spinDir, alwaysOn);
     }
 
     private void stopSelfAfterDelay() {
@@ -227,6 +230,9 @@ public class DaemonService extends Service {
         }
         int displayId = parseIntQueryParam(path, "display",
             parseIntQueryParam(path, "displayId", android.view.Display.DEFAULT_DISPLAY));
+        if (displayId < 0 || displayId > 1000) {
+            displayId = overlayManager.getTargetDisplayId();
+        }
 
         if (path.startsWith("/overlay/capture") || path.startsWith("/overlay/blink")) {
             if (getPrefs().getBoolean(KEY_OVERLAY_CAPTURE_FLASH, true)) {

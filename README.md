@@ -11,7 +11,8 @@ Pocket AGY lets you run an ARM64 Linux CLI agent (`agy`) locally on an Android p
 - **Responsive Phone & DeX UI:** Adapts between compact portrait phone screens (safe-area insets, compact header pills) and desktop/Samsung DeX windows.
 - **PC-Like Foreground Lifecycle:** Starts the local remote-control foreground service when opened and cleanly stops it when closed (toggleable in Settings).
 - **Wi-Fi & Mobile Data:** Works over both Wi-Fi and Mobile Data.
-- **Per-Display Screen Control Overlay (Phone or DeX):** Displays a border **only on the active screen being controlled** (Phone `displayId=0` by default, or Samsung DeX when targeted—without altering rotation lock). Shows **blue with moving stripes** while actively clicking/acting, **amber** while thinking/idle, a **cyan/white double-blink** whenever taking screenshots or reading the UI tree, plus a floating **Live Action Label + Emergency Stop** pill.
+- **Per-Display Screen Control Overlay (Phone or DeX):** Displays a border **only on the active screen being controlled** (Phone `displayId=0` by default, or Samsung DeX when targeted—without altering rotation lock). Features **alternating color + lighter-color perimeter segments** that spin clockwise or anticlockwise (configurable as `Auto (CW/CCW)`, `Clockwise`, or `Anticlockwise`) while acting or thinking, a **cyan/white double-blink** whenever taking screenshots or reading the UI tree, plus a **touch-draggable floating Status + Emergency Stop pill**.
+- **Organized 3-Tab Settings:** Cleanly grouped into **Agent**, **Overlay**, and **ADB & Files**, including a live storage-access status badge and Samsung/Android file-manager fallbacks for `/sdcard/PocketAGY`.
 - **Shared Phone Folder (`/sdcard/PocketAGY`):** Exposes `/sdcard/PocketAGY` directly inside `proot` at `/root/shared` so both you and Pocket AGY can easily save, share, and open files, with a quick-open shortcut in Settings.
 - **Built-in Android Skills:** Automatically installs 3 on-device skills (`android-phone-control`, `android-media-and-system`, `android-apps-and-files`) alongside `~/.gemini/GEMINI.md` for exact `uiautomator` tapping, DeX display routing, media/volume/brightness, alarms/timers, and `/sdcard` access.
 - **Auto-Accept & Permission Controls:** Configure `agy` command execution (`Auto-Accept`, `Ask Review`, `Strict`), file edits (`accept-edits`), plan reviews, and outside-workspace access directly in Settings.
@@ -19,7 +20,7 @@ Pocket AGY lets you run an ARM64 Linux CLI agent (`agy`) locally on an Android p
 
 ## 5-Minute Setup (100% Zero-PC)
 
-1. Download **`pocket-agy-v1.3.0-arm64.apk`** from **Releases** and install it on any ARM64 Android phone (Android 8.0+).
+1. Download **`pocket-agy-v1.4.0-arm64.apk`** from **Releases** and install it on any ARM64 Android phone (Android 8.0+).
 2. Open **Pocket AGY** and tap **Install Engine** (~35 MB download).
 3. Tap **Sign in with Google**, select your account in the browser, and paste the authorization code to verify.
 4. Tap **Launch Workspace**.
@@ -41,7 +42,7 @@ Requires JDK 11+ and Android SDK (`build-tools` + `platforms`) installed locally
 The signed APK is output to `dist\pocket-agy-v<version>-arm64.apk`. On Samsung devices, install with `--user 0` to avoid Dual Messenger duplication:
 
 ```powershell
-adb install --user 0 -r .\dist\pocket-agy-v1.3.0-arm64.apk
+adb install --user 0 -r .\dist\pocket-agy-v1.4.0-arm64.apk
 ```
 
 ## License

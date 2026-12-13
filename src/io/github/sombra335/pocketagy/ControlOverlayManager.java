@@ -5,12 +5,11 @@ import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
-import android.graphics.Matrix;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
@@ -20,6 +19,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.animation.LinearInterpolator;
@@ -28,11 +28,11 @@ import android.widget.TextView;
 
 /**
  * Renders a per-display glowing control border (Phone OR Samsung DeX—never both at once)
- * with state-driven visuals:
- * - ACTING: Blue border with animated moving diagonal stripes while clicking/acting.
- * - THINKING: Calm amber/gold breathing border while idle or thinking.
+ * with spinning alternating color/lighter-color perimeter segments:
+ * - ACTING: Vivid primary color + lighter-shade segments spinning around the screen.
+ * - THINKING: Calm amber/gold + lighter-amber segments spinning gently while thinking/idle.
  * - CAPTURE BLINK: Crisp cyan/white double-flash when taking screenshots or reading the UI tree.
- * Includes a floating Live Action + Emergency Stop pill on the controlled display.
+ * Includes a draggable floating Live Action + Emergency Stop pill on the controlled display.
  */
 public class ControlOverlayManager {
 
@@ -46,7 +46,6 @@ public class ControlOverlayManager {
     }
 
     private static final int DEFAULT_ACTING_COLOR = Color.parseColor("#3B82F6");
-    private static final int DEFAULT_ACTING_STRIPE_COLOR = Color.parseColor("#93C5FD");
     private static final int DEFAULT_THINKING_COLOR = Color.parseColor("#F59E0B");
     private static final int CAPTURE_BLINK_COLOR = Color.parseColor("#E0F2FE");
     private static final int CAPTURE_BLINK_GLOW = Color.parseColor("#38BDF8");
@@ -62,29 +61,36 @@ public class ControlOverlayManager {
 
     private WindowManager pillWindowManager;
     private LinearLayout pillView;
+    private WindowManager.LayoutParams pillLp;
     private GradientDrawable pillBgDrawable;
     private TextView pillDotView;
     private TextView pillLabelView;
     private int pillDisplayId = -1;
 
     private ValueAnimator pulseAnimator;
-    private ValueAnimator stripeAnimator;
+    private ValueAnimator spinAnimator;
     private ValueAnimator blinkAnimator;
 
     private int actingColor = DEFAULT_ACTING_COLOR;
     private int thinkingColor = DEFAULT_THINKING_COLOR;
     private int strokeDp = 5;
     private boolean showPill = true;
+    private String spinDirection = "auto"; // "auto" | "cw" | "ccw"
+    private boolean alwaysOnMode = false;
     private boolean showing = false;
     private int targetDisplayId = Display.DEFAULT_DISPLAY;
     private OverlayState currentState = OverlayState.THINKING;
-    private String currentLabel = "Idle · Thinking";
+    private String currentLabel = "Thinking…";
 
     private float pulseAlpha = 1.0f;
-    private float stripePhase = 0.0f;
+    private float spinPhase = 0.0f;
     private float blinkIntensity = 0.0f;
 
-    private final Runnable autoHideRunnable = this::hideImmediate;
+    private final Runnable autoHideRunnable = () -> {
+        if (!alwaysOnMode) {
+            hideImmediate();
+        }
+    };
     private final Runnable transitionToThinkingRunnable = () -> {
         if (showing && currentState == OverlayState.ACTING) {
             currentState = OverlayState.THINKING;
@@ -108,11 +114,13 @@ public class ControlOverlayManager {
         return targetDisplayId;
     }
 
-    public void updateStyle(int actingColor, int thicknessDp, boolean showFloatingPill) {
+    public void updateStyle(int actingColor, int thicknessDp, boolean showFloatingPill, String spinDir, boolean alwaysOn) {
         mainHandler.post(() -> {
             this.actingColor = actingColor;
             this.strokeDp = Math.max(2, Math.min(10, thicknessDp));
             this.showPill = showFloatingPill;
+            this.spinDirection = (spinDir != null) ? spinDir : "auto";
+            this.alwaysOnMode = alwaysOn;
             invalidateBorder();
             if (showing) {
                 if (this.showPill && pillView == null) {
@@ -166,17 +174,12 @@ public class ControlOverlayManager {
             showing = (borderView != null);
 
             if (this.currentState == OverlayState.ACTING) {
-                // After an active click/swipe/input, smoothly transition back to THINKING
                 mainHandler.postDelayed(transitionToThinkingRunnable, 2600L);
             }
-            if (autoHideMs > 0) {
+            if (autoHideMs > 0 && !alwaysOnMode) {
                 mainHandler.postDelayed(autoHideRunnable, autoHideMs);
             }
         });
-    }
-
-    public void showCaptureFlash(final String label) {
-        showCaptureFlash(label, targetDisplayId);
     }
 
     public void showCaptureFlash(final String label, final int displayId) {
@@ -202,7 +205,7 @@ public class ControlOverlayManager {
             currentLabel = cleanLabel(label, "Capturing screen");
             updatePillAppearance();
             triggerBlinkAnimation(() -> {
-                if (wasShowing) {
+                if (wasShowing || alwaysOnMode) {
                     currentLabel = previousLabel;
                     updatePillAppearance();
                 } else {
@@ -267,7 +270,6 @@ public class ControlOverlayManager {
             PixelFormat.TRANSLUCENT
         );
         lp.gravity = Gravity.TOP | Gravity.START;
-        // Never override or trigger auto-rotate; defer strictly to the underlying window
         lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_BEHIND;
         if (Build.VERSION.SDK_INT >= 30) {
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -352,14 +354,42 @@ public class ControlOverlayManager {
             PixelFormat.TRANSLUCENT
         );
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.x = 0;
         lp.y = dp(42);
         lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_BEHIND;
+
+        // Allow dragging the pill anywhere on screen so it never blocks underlying UI
+        pill.setOnTouchListener(new View.OnTouchListener() {
+            private int startX, startY;
+            private float touchX, touchY;
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (pillLp == null || pillWindowManager == null) return false;
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX = pillLp.x;
+                        startY = pillLp.y;
+                        touchX = event.getRawX();
+                        touchY = event.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        pillLp.x = startX + Math.round(event.getRawX() - touchX);
+                        pillLp.y = startY + Math.round(event.getRawY() - touchY);
+                        try { pillWindowManager.updateViewLayout(pill, pillLp); } catch (Exception ignored) {}
+                        return true;
+                }
+                return false;
+            }
+        });
+
         try {
             pillWindowManager.addView(pill, lp);
             pillView = pill;
+            pillLp = lp;
             pillDisplayId = displayId;
         } catch (Exception ignored) {
             pillView = null;
+            pillLp = null;
             pillDisplayId = -1;
         }
     }
@@ -369,6 +399,7 @@ public class ControlOverlayManager {
             try { pillWindowManager.removeView(pillView); } catch (Exception ignored) {}
         }
         pillView = null;
+        pillLp = null;
         pillBgDrawable = null;
         pillDotView = null;
         pillLabelView = null;
@@ -394,6 +425,12 @@ public class ControlOverlayManager {
         return (currentState == OverlayState.ACTING) ? actingColor : thinkingColor;
     }
 
+    private boolean isClockwiseSpin() {
+        if ("cw".equals(spinDirection)) return true;
+        if ("ccw".equals(spinDirection)) return false;
+        return currentState == OverlayState.ACTING;
+    }
+
     private void invalidateBorder() {
         if (borderView != null) {
             borderView.invalidate();
@@ -402,8 +439,8 @@ public class ControlOverlayManager {
 
     private void startAnimators() {
         if (pulseAnimator == null) {
-            pulseAnimator = ValueAnimator.ofFloat(0.62f, 1.0f);
-            pulseAnimator.setDuration(900);
+            pulseAnimator = ValueAnimator.ofFloat(0.68f, 1.0f);
+            pulseAnimator.setDuration(1000);
             pulseAnimator.setRepeatMode(ValueAnimator.REVERSE);
             pulseAnimator.setRepeatCount(ValueAnimator.INFINITE);
             pulseAnimator.addUpdateListener(anim -> {
@@ -412,18 +449,16 @@ public class ControlOverlayManager {
             });
             pulseAnimator.start();
         }
-        if (stripeAnimator == null) {
-            stripeAnimator = ValueAnimator.ofFloat(0f, 1f);
-            stripeAnimator.setDuration(750);
-            stripeAnimator.setInterpolator(new LinearInterpolator());
-            stripeAnimator.setRepeatCount(ValueAnimator.INFINITE);
-            stripeAnimator.addUpdateListener(anim -> {
-                stripePhase = (Float) anim.getAnimatedValue();
-                if (currentState == OverlayState.ACTING) {
-                    invalidateBorder();
-                }
+        if (spinAnimator == null) {
+            spinAnimator = ValueAnimator.ofFloat(0f, 1f);
+            spinAnimator.setDuration(1100);
+            spinAnimator.setInterpolator(new LinearInterpolator());
+            spinAnimator.setRepeatCount(ValueAnimator.INFINITE);
+            spinAnimator.addUpdateListener(anim -> {
+                spinPhase = (Float) anim.getAnimatedValue();
+                invalidateBorder();
             });
-            stripeAnimator.start();
+            spinAnimator.start();
         }
     }
 
@@ -432,9 +467,9 @@ public class ControlOverlayManager {
             pulseAnimator.cancel();
             pulseAnimator = null;
         }
-        if (stripeAnimator != null) {
-            stripeAnimator.cancel();
-            stripeAnimator = null;
+        if (spinAnimator != null) {
+            spinAnimator.cancel();
+            spinAnimator = null;
         }
         if (blinkAnimator != null) {
             blinkAnimator.cancel();
@@ -447,7 +482,6 @@ public class ControlOverlayManager {
         if (blinkAnimator != null) {
             blinkAnimator.cancel();
         }
-        // Double-flash strobe: 0 -> 1 -> 0 -> 1 -> 0 over ~520ms
         blinkAnimator = ValueAnimator.ofFloat(0f, 1f, 0f, 1f, 0f);
         blinkAnimator.setDuration(520);
         blinkAnimator.addUpdateListener(anim -> {
@@ -474,33 +508,18 @@ public class ControlOverlayManager {
 
     private class BorderFrameView extends View {
         private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint corePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint lightSegPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint darkSegPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint blinkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
-        private final Matrix stripeMatrix = new Matrix();
-        private LinearGradient stripeShader;
-        private int lastShaderColor = 0;
+        private final Path borderPath = new Path();
 
         BorderFrameView(Context context) {
             super(context);
             glowPaint.setStyle(Paint.Style.STROKE);
-            corePaint.setStyle(Paint.Style.STROKE);
+            lightSegPaint.setStyle(Paint.Style.STROKE);
+            darkSegPaint.setStyle(Paint.Style.STROKE);
             blinkPaint.setStyle(Paint.Style.STROKE);
-        }
-
-        private LinearGradient getStripeShader(int baseColor, float periodPx) {
-            if (stripeShader == null || lastShaderColor != baseColor) {
-                lastShaderColor = baseColor;
-                int lightStripe = blendWithWhite(baseColor, 0.55f);
-                int darkStripe = darkenColor(baseColor, 0.72f);
-                stripeShader = new LinearGradient(
-                    0f, 0f, periodPx, periodPx,
-                    new int[] { darkStripe, lightStripe, darkStripe },
-                    new float[] { 0f, 0.5f, 1f },
-                    Shader.TileMode.REPEAT
-                );
-            }
-            return stripeShader;
         }
 
         @Override
@@ -515,44 +534,46 @@ public class ControlOverlayManager {
             float inset = strokePx / 2f;
             float radius = dp(18);
             rect.set(inset, inset, w - inset, h - inset);
+            borderPath.reset();
+            borderPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
 
             int baseColor = getStateColor();
+            int lighterColor = blendWithWhite(baseColor, 0.58f);
 
-            // Outer soft glow
-            glowPaint.setShader(null);
+            // 1. Soft outer glow
             glowPaint.setColor(baseColor);
             glowPaint.setStrokeWidth(glowPx);
-            glowPaint.setAlpha(Math.round(85 * pulseAlpha));
-            canvas.drawRoundRect(rect, radius, radius, glowPaint);
+            glowPaint.setAlpha(Math.round(78 * pulseAlpha));
+            canvas.drawPath(borderPath, glowPaint);
 
-            // Core border: animated moving stripes when ACTING, solid breathing glow when THINKING
-            if (currentState == OverlayState.ACTING) {
-                float periodPx = dp(24);
-                LinearGradient shader = getStripeShader(baseColor, periodPx);
-                float shift = stripePhase * periodPx;
-                stripeMatrix.setTranslate(shift, shift);
-                shader.setLocalMatrix(stripeMatrix);
-                corePaint.setShader(shader);
-                corePaint.setAlpha(245);
-            } else {
-                corePaint.setShader(null);
-                corePaint.setColor(baseColor);
-                corePaint.setAlpha(Math.round(220 * pulseAlpha));
-            }
-            corePaint.setStrokeWidth(strokePx);
-            canvas.drawRoundRect(rect, radius, radius, corePaint);
+            // 2. Base lighter-color perimeter track
+            lightSegPaint.setColor(lighterColor);
+            lightSegPaint.setStrokeWidth(strokePx);
+            lightSegPaint.setAlpha(Math.round(230 * pulseAlpha));
+            canvas.drawPath(borderPath, lightSegPaint);
 
-            // Crisp blink overlay when taking a screenshot or reading UI hierarchy
+            // 3. Spinning primary-color segments chasing CW or CCW around the perimeter
+            float segLen = dp(42);
+            float gapLen = dp(38);
+            float period = segLen + gapLen;
+            float phase = isClockwiseSpin() ? -(spinPhase * period) : (spinPhase * period);
+            darkSegPaint.setColor(baseColor);
+            darkSegPaint.setStrokeWidth(strokePx);
+            darkSegPaint.setAlpha(255);
+            darkSegPaint.setPathEffect(new DashPathEffect(new float[] { segLen, gapLen }, phase));
+            canvas.drawPath(borderPath, darkSegPaint);
+
+            // 4. Crisp cyan/white double-flash on screenshot or UI dump
             if (blinkIntensity > 0.01f) {
                 blinkPaint.setColor(CAPTURE_BLINK_GLOW);
                 blinkPaint.setStrokeWidth(strokePx * 3.0f);
                 blinkPaint.setAlpha(Math.round(180 * blinkIntensity));
-                canvas.drawRoundRect(rect, radius, radius, blinkPaint);
+                canvas.drawPath(borderPath, blinkPaint);
 
                 blinkPaint.setColor(CAPTURE_BLINK_COLOR);
                 blinkPaint.setStrokeWidth(strokePx * 1.35f);
                 blinkPaint.setAlpha(Math.round(255 * blinkIntensity));
-                canvas.drawRoundRect(rect, radius, radius, blinkPaint);
+                canvas.drawPath(borderPath, blinkPaint);
             }
         }
     }
@@ -562,12 +583,5 @@ public class ControlOverlayManager {
         int g = Math.round(Color.green(color) + (255 - Color.green(color)) * ratio);
         int b = Math.round(Color.blue(color) + (255 - Color.blue(color)) * ratio);
         return Color.argb(255, Math.min(255, r), Math.min(255, g), Math.min(255, b));
-    }
-
-    private static int darkenColor(int color, float factor) {
-        int r = Math.round(Color.red(color) * factor);
-        int g = Math.round(Color.green(color) * factor);
-        int b = Math.round(Color.blue(color) * factor);
-        return Color.argb(255, Math.max(0, r), Math.max(0, g), Math.max(0, b));
     }
 }
