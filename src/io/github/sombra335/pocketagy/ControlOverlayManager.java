@@ -270,7 +270,8 @@ public class ControlOverlayManager {
             PixelFormat.TRANSLUCENT
         );
         lp.gravity = Gravity.TOP | Gravity.START;
-        lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_BEHIND;
+        // UNSPECIFIED ensures the overlay never participates in DisplayRotation or triggers auto-rotate
+        lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
         if (Build.VERSION.SDK_INT >= 30) {
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         } else if (Build.VERSION.SDK_INT >= 28) {
@@ -356,7 +357,7 @@ public class ControlOverlayManager {
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         lp.x = 0;
         lp.y = dp(42);
-        lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_BEHIND;
+        lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
 
         // Allow dragging the pill anywhere on screen so it never blocks underlying UI
         pill.setOnTouchListener(new View.OnTouchListener() {
@@ -482,8 +483,8 @@ public class ControlOverlayManager {
         if (blinkAnimator != null) {
             blinkAnimator.cancel();
         }
-        blinkAnimator = ValueAnimator.ofFloat(0f, 1f, 1f, 0.4f, 1f, 0f);
-        blinkAnimator.setDuration(1050);
+        blinkAnimator = ValueAnimator.ofFloat(0f, 1f, 1f, 1f, 0.7f, 0f);
+        blinkAnimator.setDuration(1600);
         blinkAnimator.addUpdateListener(anim -> {
             blinkIntensity = (Float) anim.getAnimatedValue();
             invalidateBorder();
