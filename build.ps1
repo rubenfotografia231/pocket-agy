@@ -78,7 +78,10 @@ if (-not (Test-Path $Keystore)) {
     & keytool -genkeypair -v -keystore $Keystore -storepass pocketagy -alias pocketagy -keypass pocketagy -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Pocket AGY,O=Pocket AGY,C=US"
 }
 
-$OutApk = "$DistDir\pocket-agy-v1.0.0-arm64.apk"
+[xml]$manifest = Get-Content "$Root\AndroidManifest.xml"
+$VersionName = $manifest.manifest.versionName
+if (-not $VersionName) { $VersionName = "1.0.0" }
+$OutApk = "$DistDir\pocket-agy-v$VersionName-arm64.apk"
 & "$BuildTools\apksigner.bat" sign --ks $Keystore --ks-pass pass:pocketagy --key-pass pass:pocketagy --out $OutApk "$BuildDir\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 

@@ -7,6 +7,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -14,6 +16,11 @@ import android.os.PowerManager;
 import java.io.BufferedReader;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 
 public class DaemonService extends Service {
@@ -21,20 +28,48 @@ public class DaemonService extends Service {
     public static final String ACTION_START = "io.github.sombra335.pocketagy.START_DAEMON";
     public static final String ACTION_STOP = "io.github.sombra335.pocketagy.STOP_DAEMON";
     public static final String ACTION_STATUS = "io.github.sombra335.pocketagy.DAEMON_STATUS";
+    public static final String ACTION_TEST_OVERLAY = "io.github.sombra335.pocketagy.TEST_OVERLAY";
+    public static final String ACTION_REFRESH_OVERLAY = "io.github.sombra335.pocketagy.REFRESH_OVERLAY";
     public static final String EXTRA_DEVICE_NAME = "device_name";
     public static final String EXTRA_ADB_PORT = "adb_port";
     public static final String EXTRA_RUNNING = "running";
 
+    public static final String PREFS_NAME = "pocket_agy_prefs";
+    public static final String KEY_OVERLAY_MODE = "overlay_mode";
+    public static final String KEY_OVERLAY_COLOR = "overlay_color";
+    public static final String KEY_OVERLAY_THICKNESS = "overlay_thickness";
+    public static final String KEY_OVERLAY_PILL = "overlay_pill";
+    public static final String KEY_TOOL_PERMISSION = "tool_permission";
+    public static final String KEY_AGENT_MODE = "agent_mode";
+    public static final String KEY_ARTIFACT_POLICY = "artifact_review_policy";
+    public static final String KEY_ALLOW_NON_WORKSPACE = "allow_non_workspace";
+
     private static final String CHANNEL_ID = "pocket_agy_daemon";
     private static final int NOTIF_ID = 101;
+    private static final int OVERLAY_PORT = 18765;
 
     private static volatile boolean running = false;
     private Process prootProcess;
     private Thread workerThread;
     private PowerManager.WakeLock wakeLock;
 
+    private ControlOverlayManager overlayManager;
+    private ServerSocket overlayServer;
+    private Thread overlayServerThread;
+
     public static boolean isRunning() {
         return running;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        overlayManager = new ControlOverlayManager(this, () -> {
+            stopDaemon();
+            stopSelf();
+        });
+        applyOverlayStyleFromPrefs();
+        startOverlayHttpServer();
     }
 
     @Override
@@ -45,6 +80,24 @@ public class DaemonService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (ACTION_TEST_OVERLAY.equals(action)) {
+            applyOverlayStyleFromPrefs();
+            overlayManager.show("Preview active", 5000L);
+            if (!running) {
+                stopSelfAfterDelay();
+            }
+            return START_NOT_STICKY;
+        }
+        if (ACTION_REFRESH_OVERLAY.equals(action)) {
+            applyOverlayStyleFromPrefs();
+            String mode = getPrefs().getString(KEY_OVERLAY_MODE, "auto");
+            if ("always".equals(mode) && running) {
+                overlayManager.show("Phone control active", 0L);
+            } else if ("off".equals(mode) || !running) {
+                overlayManager.hide();
+            }
+            return START_STICKY;
+        }
 
         String deviceName = intent != null && intent.hasExtra(EXTRA_DEVICE_NAME)
             ? intent.getStringExtra(EXTRA_DEVICE_NAME)
@@ -54,8 +107,101 @@ public class DaemonService extends Service {
             : "5555";
 
         startForeground(NOTIF_ID, buildNotification("Running as " + deviceName));
+        applyOverlayStyleFromPrefs();
+        if ("always".equals(getPrefs().getString(KEY_OVERLAY_MODE, "auto"))) {
+            overlayManager.show("Phone control active", 0L);
+        }
         startDaemon(deviceName, adbPort);
         return START_STICKY;
+    }
+
+    private SharedPreferences getPrefs() {
+        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+    }
+
+    private void applyOverlayStyleFromPrefs() {
+        if (overlayManager == null) return;
+        SharedPreferences p = getPrefs();
+        String colorHex = p.getString(KEY_OVERLAY_COLOR, "#8AB4F8");
+        int color;
+        try {
+            color = Color.parseColor(colorHex);
+        } catch (Exception e) {
+            color = Color.parseColor("#8AB4F8");
+        }
+        int thickness = p.getInt(KEY_OVERLAY_THICKNESS, 4);
+        boolean showPill = p.getBoolean(KEY_OVERLAY_PILL, true);
+        overlayManager.updateStyle(color, thickness, showPill);
+    }
+
+    private void stopSelfAfterDelay() {
+        new Thread(() -> {
+            try { Thread.sleep(5300); } catch (InterruptedException ignored) {}
+            if (!running) {
+                stopSelf();
+            }
+        }).start();
+    }
+
+    private void startOverlayHttpServer() {
+        if (overlayServerThread != null) return;
+        overlayServerThread = new Thread(() -> {
+            try {
+                overlayServer = new ServerSocket(OVERLAY_PORT, 8, InetAddress.getByName("127.0.0.1"));
+                while (!Thread.currentThread().isInterrupted() && overlayServer != null && !overlayServer.isClosed()) {
+                    try (Socket client = overlayServer.accept()) {
+                        client.setSoTimeout(1500);
+                        BufferedReader br = new BufferedReader(new InputStreamReader(client.getInputStream()));
+                        String reqLine = br.readLine();
+                        if (reqLine != null) {
+                            handleOverlayRequest(reqLine);
+                        }
+                        OutputStream out = client.getOutputStream();
+                        out.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception ignored) {}
+        });
+        overlayServerThread.start();
+    }
+
+    private void handleOverlayRequest(String reqLine) {
+        if (overlayManager == null) return;
+        String mode = getPrefs().getString(KEY_OVERLAY_MODE, "auto");
+        if ("off".equals(mode)) {
+            overlayManager.hide();
+            return;
+        }
+        String path = reqLine;
+        int sp1 = reqLine.indexOf(' ');
+        if (sp1 > 0) {
+            int sp2 = reqLine.indexOf(' ', sp1 + 1);
+            path = sp2 > sp1 ? reqLine.substring(sp1 + 1, sp2) : reqLine.substring(sp1 + 1);
+        }
+        if (path.startsWith("/overlay/off")) {
+            if ("auto".equals(mode)) {
+                overlayManager.hide();
+            }
+            return;
+        }
+        if (path.startsWith("/overlay/on")) {
+            String label = "Controlling phone";
+            int qIdx = path.indexOf("label=");
+            if (qIdx >= 0) {
+                String raw = path.substring(qIdx + 6);
+                int amp = raw.indexOf('&');
+                if (amp >= 0) raw = raw.substring(0, amp);
+                try {
+                    label = URLDecoder.decode(raw, "UTF-8");
+                } catch (Exception ignored) {
+                    label = raw;
+                }
+            }
+            applyOverlayStyleFromPrefs();
+            long duration = "always".equals(mode) ? 0L : 8000L;
+            overlayManager.show(label, duration);
+        }
     }
 
     private synchronized void startDaemon(String deviceName, String adbPort) {
@@ -83,7 +229,6 @@ public class DaemonService extends Service {
             String safePort = adbPort.replaceAll("[^0-9]", "");
             if (safePort.isEmpty() || safePort.length() > 5) safePort = "5555";
 
-            // Clean any stale agy remote-control serve, connect self-ADB, register instance name, then exec serve
             String adbCmd = "adb connect 127.0.0.1:" + safePort + " >/dev/null 2>&1 || true; ";
             if (!"5555".equals(safePort)) {
                 adbCmd += "adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true; ";
@@ -103,9 +248,18 @@ public class DaemonService extends Service {
             try (FileOutputStream logOut = new FileOutputStream(EngineManager.getLogFile(this), false)) {
                 try {
                     EngineManager.writePhoneMemory(this, safeName, safePort);
-                    logOut.write(("Synced phone memory (/root/.gemini/GEMINI.md) for " + safeName + "\n").getBytes(StandardCharsets.UTF_8));
+                    EngineManager.installAdbOverlayWrapper(this);
+                    SharedPreferences p = getPrefs();
+                    EngineManager.syncCliSettings(
+                        this,
+                        p.getString(KEY_TOOL_PERMISSION, "request-review"),
+                        p.getString(KEY_AGENT_MODE, ""),
+                        p.getString(KEY_ARTIFACT_POLICY, "asks-for-review"),
+                        p.getBoolean(KEY_ALLOW_NON_WORKSPACE, false)
+                    );
+                    logOut.write(("Synced phone memory, overlay wrapper & CLI settings for " + safeName + "\n").getBytes(StandardCharsets.UTF_8));
                 } catch (Exception memEx) {
-                    logOut.write(("WARN: phone memory sync failed: " + memEx.getMessage() + "\n").getBytes(StandardCharsets.UTF_8));
+                    logOut.write(("WARN: startup sync failed: " + memEx.getMessage() + "\n").getBytes(StandardCharsets.UTF_8));
                 }
                 localProc = EngineManager.createProotProcess(this, cmd).start();
                 prootProcess = localProc;
@@ -125,6 +279,7 @@ public class DaemonService extends Service {
                 if (prootProcess == localProc) {
                     prootProcess = null;
                     running = false;
+                    if (overlayManager != null) overlayManager.hide();
                     broadcastStatus(false);
                 }
             }
@@ -134,6 +289,9 @@ public class DaemonService extends Service {
 
     private synchronized void stopDaemon() {
         running = false;
+        if (overlayManager != null) {
+            overlayManager.hide();
+        }
         if (prootProcess != null) {
             prootProcess.destroyForcibly();
             prootProcess = null;
@@ -177,6 +335,14 @@ public class DaemonService extends Service {
 
     @Override
     public void onDestroy() {
+        if (overlayServer != null) {
+            try { overlayServer.close(); } catch (Exception ignored) {}
+            overlayServer = null;
+        }
+        if (overlayServerThread != null) {
+            overlayServerThread.interrupt();
+            overlayServerThread = null;
+        }
         stopDaemon();
         super.onDestroy();
     }

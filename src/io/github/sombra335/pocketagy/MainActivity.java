@@ -95,6 +95,18 @@ public class MainActivity extends Activity {
     private EditText settingsConnPort;
     private TextView settingsAdbOutput;
 
+    // Overlay & Auto-Accept Settings widgets
+    private TextView settingsOverlayBadge;
+    private Button settingsGrantOverlayBtn;
+    private Button modeAutoBtn, modeAlwaysBtn, modeOffBtn;
+    private Button colorBlueBtn, colorGreenBtn, colorAmberBtn, colorPurpleBtn;
+    private Button thickThinBtn, thickMedBtn, thickThickBtn;
+    private Switch settingsOverlayPillSwitch;
+    private Button permAutoBtn, permAskBtn, permStrictBtn;
+    private Switch settingsAcceptEditsSwitch;
+    private Switch settingsAutoArtifactsSwitch;
+    private Switch settingsAllowOutsideSwitch;
+
     private AdbDiscoveryHelper adbDiscovery;
     private Process loginProcess;
     private BufferedWriter loginStdin;
@@ -518,7 +530,130 @@ public class MainActivity extends Activity {
 
         content.addView(cardAdb);
 
-        // Card 3: Account & Troubleshooting
+        // Card 3: Screen Control Frame (Overlay)
+        LinearLayout cardOverlay = makeCard();
+        cardOverlay.addView(makeCardTitle("Screen Control Frame (Overlay)"));
+
+        settingsOverlayBadge = new TextView(this);
+        settingsOverlayBadge.setTextSize(12f);
+        settingsOverlayBadge.setPadding(0, dp(2), 0, dp(6));
+        cardOverlay.addView(settingsOverlayBadge);
+
+        cardOverlay.addView(makeCardDesc(
+            "Displays a glowing border around your screen and a floating Stop pill whenever Pocket AGY controls your phone."
+        ));
+
+        settingsGrantOverlayBtn = makeSecondaryBtn("Grant Overlay Permission");
+        settingsGrantOverlayBtn.setOnClickListener(v -> openOverlayPermissionSettings());
+        cardOverlay.addView(settingsGrantOverlayBtn);
+
+        cardOverlay.addView(makeFieldLabel("Frame Mode"));
+        LinearLayout modeRow = makeChipRow();
+        modeAutoBtn = makeChipBtn("Auto on Control", v -> setOverlayMode("auto"));
+        modeAlwaysBtn = makeChipBtn("Always On", v -> setOverlayMode("always"));
+        modeOffBtn = makeChipBtn("Off", v -> setOverlayMode("off"));
+        modeRow.addView(modeAutoBtn, chipLp(true));
+        modeRow.addView(modeAlwaysBtn, chipLp(true));
+        modeRow.addView(modeOffBtn, chipLp(false));
+        cardOverlay.addView(modeRow);
+
+        cardOverlay.addView(makeFieldLabel("Border Color"));
+        LinearLayout colorRow = makeChipRow();
+        colorBlueBtn = makeChipBtn("Blue", v -> setOverlayColor("#8AB4F8"));
+        colorGreenBtn = makeChipBtn("Emerald", v -> setOverlayColor("#34D399"));
+        colorAmberBtn = makeChipBtn("Amber", v -> setOverlayColor("#FBBF24"));
+        colorPurpleBtn = makeChipBtn("Purple", v -> setOverlayColor("#A78BFA"));
+        colorRow.addView(colorBlueBtn, chipLp(true));
+        colorRow.addView(colorGreenBtn, chipLp(true));
+        colorRow.addView(colorAmberBtn, chipLp(true));
+        colorRow.addView(colorPurpleBtn, chipLp(false));
+        cardOverlay.addView(colorRow);
+
+        cardOverlay.addView(makeFieldLabel("Border Thickness"));
+        LinearLayout thickRow = makeChipRow();
+        thickThinBtn = makeChipBtn("Thin", v -> setOverlayThickness(3));
+        thickMedBtn = makeChipBtn("Medium", v -> setOverlayThickness(5));
+        thickThickBtn = makeChipBtn("Thick", v -> setOverlayThickness(8));
+        thickRow.addView(thickThinBtn, chipLp(true));
+        thickRow.addView(thickMedBtn, chipLp(true));
+        thickRow.addView(thickThickBtn, chipLp(false));
+        cardOverlay.addView(thickRow);
+
+        settingsOverlayPillSwitch = new Switch(this);
+        settingsOverlayPillSwitch.setText("Show floating status & Stop pill");
+        settingsOverlayPillSwitch.setTextColor(Color.parseColor("#CBD5E1"));
+        settingsOverlayPillSwitch.setTextSize(13f);
+        settingsOverlayPillSwitch.setPadding(0, dp(12), 0, dp(8));
+        settingsOverlayPillSwitch.setOnCheckedChangeListener((btn, checked) -> {
+            prefs.edit().putBoolean(DaemonService.KEY_OVERLAY_PILL, checked).apply();
+            sendOverlayAction(DaemonService.ACTION_REFRESH_OVERLAY);
+        });
+        cardOverlay.addView(settingsOverlayPillSwitch);
+
+        Button previewOverlayBtn = makePrimaryBtn("Preview Control Frame (5s)");
+        previewOverlayBtn.setOnClickListener(v -> {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Grant overlay permission first.", Toast.LENGTH_SHORT).show();
+                openOverlayPermissionSettings();
+                return;
+            }
+            sendOverlayAction(DaemonService.ACTION_TEST_OVERLAY);
+            Toast.makeText(this, "Showing control frame for 5 seconds...", Toast.LENGTH_SHORT).show();
+        });
+        cardOverlay.addView(previewOverlayBtn);
+        content.addView(cardOverlay);
+
+        // Card 4: Auto-Accept & Agent Permissions
+        LinearLayout cardPerms = makeCard();
+        cardPerms.addView(makeCardTitle("Auto-Accept & Agent Permissions"));
+        cardPerms.addView(makeCardDesc(
+            "Configure how Pocket AGY CLI (`agy`) handles terminal commands, file edits, and plan reviews."
+        ));
+
+        LinearLayout presetRow = makeChipRow();
+        Button handsFreeBtn = makeChipBtn("Hands-Free (Auto-Accept)", v -> applyPermissionPreset(true));
+        Button safePresetBtn = makeChipBtn("Safe (Ask First)", v -> applyPermissionPreset(false));
+        presetRow.addView(handsFreeBtn, chipLp(true));
+        presetRow.addView(safePresetBtn, chipLp(false));
+        cardPerms.addView(presetRow);
+
+        cardPerms.addView(makeFieldLabel("Command & Tool Execution"));
+        LinearLayout permRow = makeChipRow();
+        permAutoBtn = makeChipBtn("Auto-Accept", v -> setToolPermission("always-proceed"));
+        permAskBtn = makeChipBtn("Ask Review", v -> setToolPermission("request-review"));
+        permStrictBtn = makeChipBtn("Strict", v -> setToolPermission("strict"));
+        permRow.addView(permAutoBtn, chipLp(true));
+        permRow.addView(permAskBtn, chipLp(true));
+        permRow.addView(permStrictBtn, chipLp(false));
+        cardPerms.addView(permRow);
+
+        settingsAcceptEditsSwitch = new Switch(this);
+        settingsAcceptEditsSwitch.setText("Auto-accept file edits (accept-edits)");
+        settingsAcceptEditsSwitch.setTextColor(Color.parseColor("#CBD5E1"));
+        settingsAcceptEditsSwitch.setTextSize(13f);
+        settingsAcceptEditsSwitch.setPadding(0, dp(12), 0, dp(6));
+        cardPerms.addView(settingsAcceptEditsSwitch);
+
+        settingsAutoArtifactsSwitch = new Switch(this);
+        settingsAutoArtifactsSwitch.setText("Auto-proceed plans & artifacts");
+        settingsAutoArtifactsSwitch.setTextColor(Color.parseColor("#CBD5E1"));
+        settingsAutoArtifactsSwitch.setTextSize(13f);
+        settingsAutoArtifactsSwitch.setPadding(0, dp(6), 0, dp(6));
+        cardPerms.addView(settingsAutoArtifactsSwitch);
+
+        settingsAllowOutsideSwitch = new Switch(this);
+        settingsAllowOutsideSwitch.setText("Allow file access outside workspace");
+        settingsAllowOutsideSwitch.setTextColor(Color.parseColor("#CBD5E1"));
+        settingsAllowOutsideSwitch.setTextSize(13f);
+        settingsAllowOutsideSwitch.setPadding(0, dp(6), 0, dp(10));
+        cardPerms.addView(settingsAllowOutsideSwitch);
+
+        Button applyPermsBtn = makePrimaryBtn("Apply & Sync CLI Settings");
+        applyPermsBtn.setOnClickListener(v -> applyCliSettingsNow());
+        cardPerms.addView(applyPermsBtn);
+        content.addView(cardPerms);
+
+        // Card 5: Account & Troubleshooting
         LinearLayout cardMore = makeCard();
         cardMore.addView(makeCardTitle("Account & Troubleshooting"));
 
@@ -556,11 +691,192 @@ public class MainActivity extends Activity {
         }
         settingsConnPort.setText(savedPort);
         refreshSettingsStatus();
+        refreshOverlayAndCliUi();
         checkAdbStatusAsync();
         startAdbDiscovery();
 
         workspaceView.setVisibility(View.GONE);
         settingsView.setVisibility(View.VISIBLE);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (settingsView != null && settingsView.getVisibility() == View.VISIBLE) {
+            refreshOverlayAndCliUi();
+        }
+    }
+
+    private void openOverlayPermissionSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+        }
+    }
+
+    private void setOverlayMode(String mode) {
+        prefs.edit().putString(DaemonService.KEY_OVERLAY_MODE, mode).apply();
+        refreshOverlayAndCliUi();
+        sendOverlayAction(DaemonService.ACTION_REFRESH_OVERLAY);
+    }
+
+    private void setOverlayColor(String hex) {
+        prefs.edit().putString(DaemonService.KEY_OVERLAY_COLOR, hex).apply();
+        refreshOverlayAndCliUi();
+        sendOverlayAction(DaemonService.ACTION_REFRESH_OVERLAY);
+    }
+
+    private void setOverlayThickness(int dpVal) {
+        prefs.edit().putInt(DaemonService.KEY_OVERLAY_THICKNESS, dpVal).apply();
+        refreshOverlayAndCliUi();
+        sendOverlayAction(DaemonService.ACTION_REFRESH_OVERLAY);
+    }
+
+    private void setToolPermission(String perm) {
+        prefs.edit().putString(DaemonService.KEY_TOOL_PERMISSION, perm).apply();
+        refreshOverlayAndCliUi();
+    }
+
+    private void applyPermissionPreset(boolean handsFree) {
+        prefs.edit()
+            .putString(DaemonService.KEY_TOOL_PERMISSION, handsFree ? "always-proceed" : "request-review")
+            .putString(DaemonService.KEY_AGENT_MODE, handsFree ? "accept-edits" : "")
+            .putString(DaemonService.KEY_ARTIFACT_POLICY, handsFree ? "always-proceed" : "asks-for-review")
+            .putBoolean(DaemonService.KEY_ALLOW_NON_WORKSPACE, handsFree)
+            .apply();
+        refreshOverlayAndCliUi();
+        applyCliSettingsNow();
+    }
+
+    private void applyCliSettingsNow() {
+        String toolPerm = prefs.getString(DaemonService.KEY_TOOL_PERMISSION, "request-review");
+        String agentMode = settingsAcceptEditsSwitch.isChecked() ? "accept-edits" : "";
+        String artifactPolicy = settingsAutoArtifactsSwitch.isChecked() ? "always-proceed" : "asks-for-review";
+        boolean allowOutside = settingsAllowOutsideSwitch.isChecked();
+
+        prefs.edit()
+            .putString(DaemonService.KEY_AGENT_MODE, agentMode)
+            .putString(DaemonService.KEY_ARTIFACT_POLICY, artifactPolicy)
+            .putBoolean(DaemonService.KEY_ALLOW_NON_WORKSPACE, allowOutside)
+            .apply();
+
+        new Thread(() -> {
+            try {
+                EngineManager.syncCliSettings(this, toolPerm, agentMode, artifactPolicy, allowOutside);
+                handler.post(() -> {
+                    Toast.makeText(this, "CLI settings synced!", Toast.LENGTH_SHORT).show();
+                    if (DaemonService.isRunning()) {
+                        stopDaemonService();
+                        handler.postDelayed(this::startDaemonService, 600);
+                    }
+                });
+            } catch (Exception e) {
+                handler.post(() -> Toast.makeText(this, "Sync failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    private void refreshOverlayAndCliUi() {
+        boolean canOverlay = Settings.canDrawOverlays(this);
+        if (settingsOverlayBadge != null) {
+            settingsOverlayBadge.setText(canOverlay
+                ? "Overlay permission: ● Granted ✓"
+                : "Overlay permission: ● Not granted (tap below to enable)");
+            settingsOverlayBadge.setTextColor(Color.parseColor(canOverlay ? "#34D399" : "#FBBF24"));
+        }
+        if (settingsGrantOverlayBtn != null) {
+            settingsGrantOverlayBtn.setText(canOverlay ? "Manage Overlay Permission" : "Grant Overlay Permission");
+        }
+
+        String mode = prefs.getString(DaemonService.KEY_OVERLAY_MODE, "auto");
+        styleChip(modeAutoBtn, "auto".equals(mode));
+        styleChip(modeAlwaysBtn, "always".equals(mode));
+        styleChip(modeOffBtn, "off".equals(mode));
+
+        String colorHex = prefs.getString(DaemonService.KEY_OVERLAY_COLOR, "#8AB4F8");
+        styleChip(colorBlueBtn, "#8AB4F8".equalsIgnoreCase(colorHex));
+        styleChip(colorGreenBtn, "#34D399".equalsIgnoreCase(colorHex));
+        styleChip(colorAmberBtn, "#FBBF24".equalsIgnoreCase(colorHex));
+        styleChip(colorPurpleBtn, "#A78BFA".equalsIgnoreCase(colorHex));
+
+        int thick = prefs.getInt(DaemonService.KEY_OVERLAY_THICKNESS, 4);
+        styleChip(thickThinBtn, thick <= 3);
+        styleChip(thickMedBtn, thick > 3 && thick <= 6);
+        styleChip(thickThickBtn, thick > 6);
+
+        if (settingsOverlayPillSwitch != null) {
+            settingsOverlayPillSwitch.setChecked(prefs.getBoolean(DaemonService.KEY_OVERLAY_PILL, true));
+        }
+
+        String perm = prefs.getString(DaemonService.KEY_TOOL_PERMISSION, "request-review");
+        styleChip(permAutoBtn, "always-proceed".equals(perm));
+        styleChip(permAskBtn, "request-review".equals(perm));
+        styleChip(permStrictBtn, "strict".equals(perm));
+
+        if (settingsAcceptEditsSwitch != null) {
+            settingsAcceptEditsSwitch.setChecked("accept-edits".equals(prefs.getString(DaemonService.KEY_AGENT_MODE, "")));
+        }
+        if (settingsAutoArtifactsSwitch != null) {
+            settingsAutoArtifactsSwitch.setChecked("always-proceed".equals(prefs.getString(DaemonService.KEY_ARTIFACT_POLICY, "asks-for-review")));
+        }
+        if (settingsAllowOutsideSwitch != null) {
+            settingsAllowOutsideSwitch.setChecked(prefs.getBoolean(DaemonService.KEY_ALLOW_NON_WORKSPACE, false));
+        }
+    }
+
+    private void sendOverlayAction(String action) {
+        Intent i = new Intent(this, DaemonService.class);
+        i.setAction(action);
+        startService(i);
+    }
+
+    private LinearLayout makeChipRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private LinearLayout.LayoutParams chipLp(boolean withEndMargin) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        if (withEndMargin) lp.rightMargin = dp(6);
+        return lp;
+    }
+
+    private Button makeChipBtn(String label, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(11f);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(dp(6), 0, dp(6), 0);
+        b.setSingleLine(true);
+        b.setTextColor(Color.parseColor("#E2E8F0"));
+        b.setBackground(pillDrawable("#1E293B", "#334155", 10));
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private void styleChip(Button b, boolean selected) {
+        if (b == null) return;
+        if (selected) {
+            b.setTextColor(Color.parseColor("#0B0E14"));
+            b.setTypeface(null, Typeface.BOLD);
+            b.setBackground(pillDrawable("#8AB4F8", "#8AB4F8", 10));
+        } else {
+            b.setTextColor(Color.parseColor("#E2E8F0"));
+            b.setTypeface(null, Typeface.NORMAL);
+            b.setBackground(pillDrawable("#1E293B", "#334155", 10));
+        }
     }
 
     private void closeSettingsView() {

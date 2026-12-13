@@ -21,6 +21,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
 
+import org.json.JSONObject;
+
 public class EngineManager {
 
     private static final String UBUNTU_BASE_URL =
@@ -206,7 +208,69 @@ public class EngineManager {
         }
 
         writePhoneMemory(ctx, getDefaultDeviceName(ctx), "5555");
+        installAdbOverlayWrapper(ctx);
         listener.onProgress(100, "Engine ready!");
+    }
+
+    public static void installAdbOverlayWrapper(Context ctx) throws Exception {
+        File wrapper = new File(getRootfsDir(ctx), "usr/local/bin/adb");
+        String script =
+            "#!/bin/bash\n" +
+            "REAL_ADB=/usr/bin/adb\n" +
+            "[ -x \"$REAL_ADB\" ] || REAL_ADB=$(command -v adb)\n" +
+            "ARGS=\"$*\"\n" +
+            "case \"$ARGS\" in\n" +
+            "  *\" shell \"*|*\" install\"*|*\" uninstall\"*|*\" push \"*|*\" pull \"*|*\" input \"*|*\" screencap\"*|*\" uiautomator\"*|*\" am \"*|*\" pm \"*)\n" +
+            "    LABEL=\"Running ADB\"\n" +
+            "    case \"$ARGS\" in\n" +
+            "      *\"input tap\"*) LABEL=\"Tapping screen\" ;;\n" +
+            "      *\"input swipe\"*) LABEL=\"Swiping screen\" ;;\n" +
+            "      *\"input text\"*|*\"input keyevent\"*) LABEL=\"Typing input\" ;;\n" +
+            "      *\"screencap\"*) LABEL=\"Reading screen\" ;;\n" +
+            "      *\"uiautomator\"*) LABEL=\"Inspecting UI\" ;;\n" +
+            "      *\"am start\"*|*\"monkey\"*) LABEL=\"Opening app\" ;;\n" +
+            "      *\"install\"*) LABEL=\"Installing app\" ;;\n" +
+            "      *\"shell\"*) LABEL=\"Phone command\" ;;\n" +
+            "    esac\n" +
+            "    ENC=$(printf '%s' \"$LABEL\" | sed 's/ /%20/g')\n" +
+            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/on?label=$ENC\" >/dev/null 2>&1 &\n" +
+            "    ;;\n" +
+            "esac\n" +
+            "exec \"$REAL_ADB\" \"$@\"\n";
+        writeText(wrapper, script);
+        wrapper.setExecutable(true, false);
+    }
+
+    public static void syncCliSettings(
+            Context ctx,
+            String toolPermission,
+            String agentMode,
+            String artifactReviewPolicy,
+            boolean allowNonWorkspace) throws Exception {
+        File settingsFile = new File(getRootfsDir(ctx), "root/.gemini/antigravity-cli/settings.json");
+        JSONObject obj = new JSONObject();
+        if (settingsFile.exists() && settingsFile.length() > 0) {
+            try (FileInputStream fis = new FileInputStream(settingsFile)) {
+                byte[] data = new byte[(int) settingsFile.length()];
+                int read = fis.read(data);
+                if (read > 0) {
+                    obj = new JSONObject(new String(data, 0, read, StandardCharsets.UTF_8));
+                }
+            } catch (Exception ignored) {
+                obj = new JSONObject();
+            }
+        }
+        if (toolPermission != null && !toolPermission.isEmpty()) {
+            obj.put("toolPermission", toolPermission);
+        }
+        if (agentMode != null) {
+            obj.put("agentMode", agentMode);
+        }
+        if (artifactReviewPolicy != null && !artifactReviewPolicy.isEmpty()) {
+            obj.put("artifactReviewPolicy", artifactReviewPolicy);
+        }
+        obj.put("allowNonWorkspaceAccess", allowNonWorkspace);
+        writeText(settingsFile, obj.toString(2) + "\n");
     }
 
     public static void writePhoneMemory(Context ctx, String deviceName, String adbPort) throws Exception {
@@ -260,6 +324,10 @@ public class EngineManager {
             md.append("## Samsung One UI Rule\n");
             md.append("- Always pass `--user 0` when installing or uninstalling packages (`adb install --user 0 -r ...`, `adb shell pm uninstall --user 0 ...`) so apps are never duplicated into Samsung Dual Messenger (`user 95`).\n\n");
         }
+
+        md.append("## Screen Control Frame Overlay\n");
+        md.append("- Running interactive `adb` phone control commands automatically lights up the glowing **Pocket AGY** screen border (when Overlay permission is granted).\n");
+        md.append("- You can also manually trigger/clear it via `curl -s http://127.0.0.1:18765/overlay/on?label=Working` and `curl -s http://127.0.0.1:18765/overlay/off`.\n\n");
 
         md.append("## Connectivity & Recovery Notes\n");
         md.append("- Android's Wireless Debugging turns off when Wi-Fi disconnects, whereas `adb tcpip 5555` persists on Mobile Data until the phone reboots.\n");
