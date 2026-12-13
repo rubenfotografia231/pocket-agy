@@ -2,6 +2,7 @@ package io.github.sombra335.pocketagy;
 
 import android.content.Context;
 import android.os.Build;
+import android.os.Environment;
 import android.provider.Settings;
 import android.system.Os;
 
@@ -58,6 +59,20 @@ public class EngineManager {
         return new File(ctx.getFilesDir(), "daemon.log");
     }
 
+    public static File getSharedStorageDir() {
+        File ext = Environment.getExternalStorageDirectory();
+        return new File(ext, "PocketAGY");
+    }
+
+    public static void ensureSharedStorageDir() {
+        try {
+            File dir = getSharedStorageDir();
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+        } catch (Exception ignored) {}
+    }
+
     public static boolean isEngineInstalled(Context ctx) {
         return getAgyBinary(ctx).exists();
     }
@@ -112,6 +127,17 @@ public class EngineManager {
                 cmd.add("-b");
                 cmd.add(bind);
             }
+        }
+        ensureSharedStorageDir();
+        File sharedDir = getSharedStorageDir();
+        if (sharedDir.exists()) {
+            cmd.add("-b");
+            cmd.add(sharedDir.getAbsolutePath() + ":/root/shared");
+        }
+        File sdcardDir = Environment.getExternalStorageDirectory();
+        if (sdcardDir != null && sdcardDir.exists()) {
+            cmd.add("-b");
+            cmd.add(sdcardDir.getAbsolutePath() + ":/sdcard");
         }
         cmd.add("-b");
         cmd.add("/dev/urandom:/dev/random");
@@ -220,26 +246,37 @@ public class EngineManager {
             "REAL_ADB=/usr/bin/adb\n" +
             "[ -x \"$REAL_ADB\" ] || REAL_ADB=$(command -v adb)\n" +
             "ARGS=\"$*\"\n" +
+            "DISPLAY_ID=0\n" +
+            "if printf '%s' \"$ARGS\" | grep -qE '(^|[[:space:]])(-d|--display)[[:space:]]+[0-9]+'; then\n" +
+            "  DISPLAY_ID=$(printf '%s' \"$ARGS\" | sed -nE 's/.*(^|[[:space:]])(-d|--display)[[:space:]]+([0-9]+).*/\\3/p' | head -n1)\n" +
+            "  [ -n \"$DISPLAY_ID\" ] || DISPLAY_ID=0\n" +
+            "fi\n" +
             "case \"$ARGS\" in\n" +
             "  *\"screencap\"*)\n" +
             "    \"$REAL_ADB\" \"$@\"\n" +
             "    RC=$?\n" +
-            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/capture?label=Capturing%20screen\" >/dev/null 2>&1 &\n" +
+            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/capture?label=Capturing%20screen&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
             "    exit $RC\n" +
             "    ;;\n" +
-            "  *\" shell \"*|*\" install\"*|*\" uninstall\"*|*\" push \"*|*\" pull \"*|*\" input \"*|*\" uiautomator\"*|*\" am \"*|*\" pm \"*)\n" +
-            "    LABEL=\"Running ADB\"\n" +
+            "  *\"uiautomator\"*)\n" +
+            "    \"$REAL_ADB\" \"$@\"\n" +
+            "    RC=$?\n" +
+            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/capture?label=Reading%20UI&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
+            "    exit $RC\n" +
+            "    ;;\n" +
+            "  *\" shell \"*|*\" install\"*|*\" uninstall\"*|*\" push \"*|*\" pull \"*|*\" input \"*|*\" am \"*|*\" pm \"*)\n" +
+            "    LABEL=\"Thinking…\"\n" +
+            "    STATE=\"thinking\"\n" +
             "    case \"$ARGS\" in\n" +
-            "      *\"input tap\"*) LABEL=\"Tapping screen\" ;;\n" +
-            "      *\"input swipe\"*) LABEL=\"Swiping screen\" ;;\n" +
-            "      *\"input text\"*|*\"input keyevent\"*) LABEL=\"Typing input\" ;;\n" +
-            "      *\"uiautomator\"*) LABEL=\"Inspecting UI\" ;;\n" +
-            "      *\"am start\"*|*\"monkey\"*) LABEL=\"Opening app\" ;;\n" +
-            "      *\"install\"*) LABEL=\"Installing app\" ;;\n" +
-            "      *\"shell\"*) LABEL=\"Phone command\" ;;\n" +
+            "      *\"input tap\"*) LABEL=\"Clicking…\"; STATE=\"acting\" ;;\n" +
+            "      *\"input swipe\"*) LABEL=\"Swiping…\"; STATE=\"acting\" ;;\n" +
+            "      *\"input text\"*|*\"input keyevent\"*) LABEL=\"Typing…\"; STATE=\"acting\" ;;\n" +
+            "      *\"am start\"*|*\"monkey\"*) LABEL=\"Opening app\"; STATE=\"acting\" ;;\n" +
+            "      *\"install\"*) LABEL=\"Installing app\"; STATE=\"acting\" ;;\n" +
+            "      *\"shell\"*) LABEL=\"Thinking…\"; STATE=\"thinking\" ;;\n" +
             "    esac\n" +
             "    ENC=$(printf '%s' \"$LABEL\" | sed 's/ /%20/g')\n" +
-            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/on?label=$ENC\" >/dev/null 2>&1 &\n" +
+            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/on?state=$STATE&label=$ENC&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
             "    ;;\n" +
             "esac\n" +
             "exec \"$REAL_ADB\" \"$@\"\n";
@@ -393,11 +430,14 @@ public class EngineManager {
         md.append("  - Screenshot: `adb shell screencap -p /data/local/tmp/screen.png && adb pull /data/local/tmp/screen.png /tmp/screen.png`\n");
         md.append("  - Inspect UI tree: `adb shell uiautomator dump /data/local/tmp/ui.xml && adb shell cat /data/local/tmp/ui.xml`\n");
         md.append("  - Input actions: `adb shell input tap X Y`, `adb shell input swipe X1 Y1 X2 Y2 MS`, `adb shell input text \"...\"`, `adb shell input keyevent KEYCODE_HOME|KEYCODE_BACK|KEYCODE_WAKEUP`\n");
-        md.append("- **Multi-Display / External Monitor (DeX):**\n");
+        md.append("- **Multi-Display / Default Phone Screen Rule:**\n");
+        md.append("  - **Always use the phone screen (`displayId=0`) to put/render UI and run interactions by default**, unless the user explicitly asks to use Samsung DeX.\n");
+        md.append("  - **Never change `accelerometer_rotation`** or force auto-rotate when taking control.\n");
         md.append("  - Logical display IDs (for `input -d <id>` and `am start --display <id>`): `adb shell dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo'`\n");
         md.append("  - Physical SurfaceFlinger display IDs (for `screencap -d <id> -p ...`): `adb shell dumpsys SurfaceFlinger --display-id`\n");
-        md.append("- **Phone Storage (`/sdcard`):**\n");
-        md.append("  - Inspect/transfer user files via `adb shell ls /sdcard`, `adb pull /sdcard/... /tmp/...`, `adb push /tmp/... /sdcard/...`\n\n");
+        md.append("- **Common Shared Folder (`/sdcard/PocketAGY`):**\n");
+        md.append("  - Save files you want the user to easily access in `/root/shared` (directly mapped to `/sdcard/PocketAGY` on phone storage).\n");
+        md.append("  - Inspect/transfer other user files via `adb shell ls /sdcard`, `adb pull /sdcard/... /tmp/...`, `adb push /tmp/... /sdcard/...`\n\n");
 
         if (isSamsung) {
             md.append("## Samsung One UI Rule\n");
@@ -405,8 +445,8 @@ public class EngineManager {
         }
 
         md.append("## Screen Control Frame Overlay\n");
-        md.append("- Running interactive `adb` phone control commands automatically lights up the glowing **Pocket AGY** screen border (when Overlay permission is granted).\n");
-        md.append("- You can also manually trigger/clear it via `curl -s http://127.0.0.1:18765/overlay/on?label=Working` and `curl -s http://127.0.0.1:18765/overlay/off`.\n\n");
+        md.append("- Running interactive `adb` phone control commands automatically lights up the **Pocket AGY** border **only on the controlled screen** (`display=0` phone or DeX display ID): blue with moving stripes while clicking/acting, amber while thinking/idle, and a cyan/white blink on `screencap` or `uiautomator` reads.\n");
+        md.append("- You can also manually control it via `http://127.0.0.1:18765/overlay/on?state=acting&label=Working&display=0`, `/overlay/thinking?label=Thinking&display=0`, `/overlay/capture?label=Reading&display=0`, and `/overlay/off`.\n\n");
 
         md.append("## Connectivity & Recovery Notes\n");
         md.append("- Android's Wireless Debugging turns off when Wi-Fi disconnects, whereas `adb tcpip 5555` persists on Mobile Data until the phone reboots.\n");

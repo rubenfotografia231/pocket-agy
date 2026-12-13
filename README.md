@@ -11,14 +11,15 @@ Pocket AGY lets you run an ARM64 Linux CLI agent (`agy`) locally on an Android p
 - **Responsive Phone & DeX UI:** Adapts between compact portrait phone screens (safe-area insets, compact header pills) and desktop/Samsung DeX windows.
 - **PC-Like Foreground Lifecycle:** Starts the local remote-control foreground service when opened and cleanly stops it when closed (toggleable in Settings).
 - **Wi-Fi & Mobile Data:** Works over both Wi-Fi and Mobile Data.
-- **Multi-Display Screen Control Overlay (Phone + DeX):** Displays a Windows-MCP-style glowing border frame across **all active displays** (both phone screen and Samsung DeX) + floating **Stop** pill whenever the agent runs `adb` phone control commands, plus a dedicated cyan shutter-flash frame when taking screenshots.
+- **Per-Display Screen Control Overlay (Phone or DeX):** Displays a border **only on the active screen being controlled** (Phone `displayId=0` by default, or Samsung DeX when targeted—without altering rotation lock). Shows **blue with moving stripes** while actively clicking/acting, **amber** while thinking/idle, a **cyan/white double-blink** whenever taking screenshots or reading the UI tree, plus a floating **Live Action Label + Emergency Stop** pill.
+- **Shared Phone Folder (`/sdcard/PocketAGY`):** Exposes `/sdcard/PocketAGY` directly inside `proot` at `/root/shared` so both you and Pocket AGY can easily save, share, and open files, with a quick-open shortcut in Settings.
 - **Built-in Android Skills:** Automatically installs 3 on-device skills (`android-phone-control`, `android-media-and-system`, `android-apps-and-files`) alongside `~/.gemini/GEMINI.md` for exact `uiautomator` tapping, DeX display routing, media/volume/brightness, alarms/timers, and `/sdcard` access.
 - **Auto-Accept & Permission Controls:** Configure `agy` command execution (`Auto-Accept`, `Ask Review`, `Strict`), file edits (`accept-edits`), plan reviews, and outside-workspace access directly in Settings.
 - **Wireless ADB Discovery & Self-Control:** Includes an in-app step-by-step Wireless Debugging tutorial, automatic mDNS port discovery (`NsdManager`), and network-change auto-reconnect.
 
 ## 5-Minute Setup (100% Zero-PC)
 
-1. Download **`pocket-agy-v1.2.0-arm64.apk`** from **Releases** and install it on any ARM64 Android phone (Android 8.0+).
+1. Download **`pocket-agy-v1.3.0-arm64.apk`** from **Releases** and install it on any ARM64 Android phone (Android 8.0+).
 2. Open **Pocket AGY** and tap **Install Engine** (~35 MB download).
 3. Tap **Sign in with Google**, select your account in the browser, and paste the authorization code to verify.
 4. Tap **Launch Workspace**.
@@ -40,7 +41,7 @@ Requires JDK 11+ and Android SDK (`build-tools` + `platforms`) installed locally
 The signed APK is output to `dist\pocket-agy-v<version>-arm64.apk`. On Samsung devices, install with `--user 0` to avoid Dual Messenger duplication:
 
 ```powershell
-adb install --user 0 -r .\dist\pocket-agy-v1.2.0-arm64.apk
+adb install --user 0 -r .\dist\pocket-agy-v1.3.0-arm64.apk
 ```
 
 ## License

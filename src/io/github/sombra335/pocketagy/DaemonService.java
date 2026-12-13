@@ -114,7 +114,7 @@ public class DaemonService extends Service {
         }
         if (ACTION_TEST_OVERLAY.equals(action)) {
             applyOverlayStyleFromPrefs();
-            overlayManager.show("Preview active", 5000L);
+            overlayManager.showState(ControlOverlayManager.OverlayState.ACTING, "Preview · Clicking", android.view.Display.DEFAULT_DISPLAY, 5000L);
             if (!running) {
                 stopSelfAfterDelay();
             }
@@ -122,7 +122,7 @@ public class DaemonService extends Service {
         }
         if (ACTION_TEST_CAPTURE.equals(action)) {
             applyOverlayStyleFromPrefs();
-            overlayManager.showCaptureFlash("Capturing screen");
+            overlayManager.showCaptureFlash("Capturing screen", android.view.Display.DEFAULT_DISPLAY);
             if (!running) {
                 stopSelfAfterDelay();
             }
@@ -132,7 +132,7 @@ public class DaemonService extends Service {
             applyOverlayStyleFromPrefs();
             String mode = getPrefs().getString(KEY_OVERLAY_MODE, "auto");
             if ("always".equals(mode) && running) {
-                overlayManager.show("Phone control active", 0L);
+                overlayManager.showState(ControlOverlayManager.OverlayState.THINKING, "Thinking…", android.view.Display.DEFAULT_DISPLAY, 0L);
             } else if ("off".equals(mode) || !running) {
                 overlayManager.hide();
             }
@@ -149,7 +149,7 @@ public class DaemonService extends Service {
         startForeground(NOTIF_ID, buildNotification("Running as " + deviceName));
         applyOverlayStyleFromPrefs();
         if ("always".equals(getPrefs().getString(KEY_OVERLAY_MODE, "auto"))) {
-            overlayManager.show("Phone control active", 0L);
+            overlayManager.showState(ControlOverlayManager.OverlayState.THINKING, "Thinking…", android.view.Display.DEFAULT_DISPLAY, 0L);
         }
         startDaemon(deviceName, adbPort);
         return START_STICKY;
@@ -162,12 +162,12 @@ public class DaemonService extends Service {
     private void applyOverlayStyleFromPrefs() {
         if (overlayManager == null) return;
         SharedPreferences p = getPrefs();
-        String colorHex = p.getString(KEY_OVERLAY_COLOR, "#8AB4F8");
+        String colorHex = p.getString(KEY_OVERLAY_COLOR, "#3B82F6");
         int color;
         try {
             color = Color.parseColor(colorHex);
         } catch (Exception e) {
-            color = Color.parseColor("#8AB4F8");
+            color = Color.parseColor("#3B82F6");
         }
         int thickness = p.getInt(KEY_OVERLAY_THICKNESS, 4);
         boolean showPill = p.getBoolean(KEY_OVERLAY_PILL, true);
@@ -225,29 +225,61 @@ public class DaemonService extends Service {
             }
             return;
         }
-        if (path.startsWith("/overlay/capture")) {
+        int displayId = parseIntQueryParam(path, "display",
+            parseIntQueryParam(path, "displayId", android.view.Display.DEFAULT_DISPLAY));
+
+        if (path.startsWith("/overlay/capture") || path.startsWith("/overlay/blink")) {
             if (getPrefs().getBoolean(KEY_OVERLAY_CAPTURE_FLASH, true)) {
+                String label = parseStringQueryParam(path, "label", "Capturing screen");
                 applyOverlayStyleFromPrefs();
-                overlayManager.showCaptureFlash("Capturing screen");
+                overlayManager.showCaptureFlash(label, displayId);
             }
             return;
         }
-        if (path.startsWith("/overlay/on")) {
-            String label = "Controlling phone";
-            int qIdx = path.indexOf("label=");
-            if (qIdx >= 0) {
-                String raw = path.substring(qIdx + 6);
-                int amp = raw.indexOf('&');
-                if (amp >= 0) raw = raw.substring(0, amp);
-                try {
-                    label = URLDecoder.decode(raw, "UTF-8");
-                } catch (Exception ignored) {
-                    label = raw;
-                }
-            }
+        if (path.startsWith("/overlay/thinking") || path.startsWith("/overlay/idle")) {
+            String label = parseStringQueryParam(path, "label", "Thinking…");
             applyOverlayStyleFromPrefs();
             long duration = "always".equals(mode) ? 0L : 8000L;
-            overlayManager.show(label, duration);
+            overlayManager.showState(ControlOverlayManager.OverlayState.THINKING, label, displayId, duration);
+            return;
+        }
+        if (path.startsWith("/overlay/on")) {
+            String label = parseStringQueryParam(path, "label", "Controlling screen");
+            String stateParam = parseStringQueryParam(path, "state", "acting");
+            ControlOverlayManager.OverlayState state = "thinking".equalsIgnoreCase(stateParam) || "idle".equalsIgnoreCase(stateParam)
+                ? ControlOverlayManager.OverlayState.THINKING
+                : ControlOverlayManager.OverlayState.ACTING;
+            applyOverlayStyleFromPrefs();
+            long duration = "always".equals(mode) ? 0L : 8000L;
+            overlayManager.showState(state, label, displayId, duration);
+        }
+    }
+
+    private String parseStringQueryParam(String path, String key, String fallback) {
+        int qMark = path.indexOf('?');
+        if (qMark < 0) return fallback;
+        String query = path.substring(qMark + 1);
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0 && pair.substring(0, eq).equals(key)) {
+                String raw = pair.substring(eq + 1);
+                try {
+                    return URLDecoder.decode(raw, "UTF-8");
+                } catch (Exception ignored) {
+                    return raw;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    private int parseIntQueryParam(String path, String key, int fallback) {
+        String val = parseStringQueryParam(path, key, "");
+        if (val.isEmpty()) return fallback;
+        try {
+            return Integer.parseInt(val.replaceAll("[^0-9-]", ""));
+        } catch (Exception ignored) {
+            return fallback;
         }
     }
 

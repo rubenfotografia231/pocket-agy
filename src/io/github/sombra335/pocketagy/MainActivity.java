@@ -541,7 +541,7 @@ public class MainActivity extends Activity {
         cardOverlay.addView(settingsOverlayBadge);
 
         cardOverlay.addView(makeCardDesc(
-            "Displays a glowing border around your screen and a floating Stop pill whenever Pocket AGY controls your phone."
+            "Displays a control border only on the active screen (Phone or Samsung DeX): blue with moving stripes while clicking, amber while thinking/idle, and a cyan/white blink on screenshots or UI reads."
         ));
 
         settingsGrantOverlayBtn = makeSecondaryBtn("Grant Overlay Permission");
@@ -622,6 +622,20 @@ public class MainActivity extends Activity {
         previewRow.addView(previewCaptureBtn, chipLp(false));
         cardOverlay.addView(previewRow);
         content.addView(cardOverlay);
+
+        // Card 3b: Common Shared Storage Folder
+        LinearLayout cardShared = makeCard();
+        cardShared.addView(makeCardTitle("Shared Phone Folder"));
+        cardShared.addView(makeCardDesc(
+            "Common folder at /sdcard/PocketAGY (mapped to /root/shared inside proot) so both you and Pocket AGY can easily save and open files."
+        ));
+        LinearLayout sharedBtnRow = makeChipRow();
+        Button grantStorageBtn = makeChipBtn("Grant Storage Access", v -> requestStorageAccess());
+        Button openSharedBtn = makeChipBtn("Open /sdcard/PocketAGY", v -> openSharedFolder());
+        sharedBtnRow.addView(grantStorageBtn, chipLp(true));
+        sharedBtnRow.addView(openSharedBtn, chipLp(false));
+        cardShared.addView(sharedBtnRow);
+        content.addView(cardShared);
 
         // Card 4: Auto-Accept & Agent Permissions
         LinearLayout cardPerms = makeCard();
@@ -829,8 +843,8 @@ public class MainActivity extends Activity {
         styleChip(modeAlwaysBtn, "always".equals(mode));
         styleChip(modeOffBtn, "off".equals(mode));
 
-        String colorHex = prefs.getString(DaemonService.KEY_OVERLAY_COLOR, "#8AB4F8");
-        styleChip(colorBlueBtn, "#8AB4F8".equalsIgnoreCase(colorHex));
+        String colorHex = prefs.getString(DaemonService.KEY_OVERLAY_COLOR, "#3B82F6");
+        styleChip(colorBlueBtn, "#3B82F6".equalsIgnoreCase(colorHex) || "#8AB4F8".equalsIgnoreCase(colorHex));
         styleChip(colorGreenBtn, "#34D399".equalsIgnoreCase(colorHex));
         styleChip(colorAmberBtn, "#FBBF24".equalsIgnoreCase(colorHex));
         styleChip(colorPurpleBtn, "#A78BFA".equalsIgnoreCase(colorHex));
@@ -1490,6 +1504,35 @@ public class MainActivity extends Activity {
             stopDaemonService();
         }
         super.onDestroy();
+    }
+
+    private void requestStorageAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent i = new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION");
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+                return;
+            } catch (Exception ignored) {}
+        }
+        requestPermissions(new String[] {
+            android.Manifest.permission.READ_EXTERNAL_STORAGE,
+            android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+        }, 102);
+        EngineManager.ensureSharedStorageDir();
+    }
+
+    private void openSharedFolder() {
+        EngineManager.ensureSharedStorageDir();
+        File dir = EngineManager.getSharedStorageDir();
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.parse("content://com.android.externalstorage.documents/document/primary%3APocketAGY"), "vnd.android.document/directory");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Shared folder: " + dir.getAbsolutePath(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private int dp(int v) {
