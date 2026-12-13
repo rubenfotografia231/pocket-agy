@@ -31,7 +31,7 @@ import android.widget.TextView;
  * with spinning alternating color/lighter-color perimeter segments:
  * - ACTING: Vivid primary color + lighter-shade segments spinning around the screen.
  * - THINKING: Calm amber/gold + lighter-amber segments spinning gently while thinking/idle.
- * - CAPTURE BLINK: Crisp cyan/white double-flash when taking screenshots or reading the UI tree.
+ * - CAPTURE BLINK: Crisp pure-white flash when taking screenshots or reading the UI tree.
  * Includes a draggable floating Live Action + Emergency Stop pill on the controlled display.
  */
 public class ControlOverlayManager {
@@ -47,8 +47,8 @@ public class ControlOverlayManager {
 
     private static final int DEFAULT_ACTING_COLOR = Color.parseColor("#3B82F6");
     private static final int DEFAULT_THINKING_COLOR = Color.parseColor("#F59E0B");
-    private static final int CAPTURE_BLINK_COLOR = Color.parseColor("#E0F2FE");
-    private static final int CAPTURE_BLINK_GLOW = Color.parseColor("#38BDF8");
+    private static final int CAPTURE_BLINK_COLOR = Color.WHITE;
+    private static final int CAPTURE_BLINK_GLOW = Color.WHITE;
 
     private final Context ctx;
     private final DisplayManager displayManager;
@@ -482,8 +482,8 @@ public class ControlOverlayManager {
         if (blinkAnimator != null) {
             blinkAnimator.cancel();
         }
-        blinkAnimator = ValueAnimator.ofFloat(0f, 1f, 0f, 1f, 0f);
-        blinkAnimator.setDuration(520);
+        blinkAnimator = ValueAnimator.ofFloat(0f, 1f, 1f, 0.4f, 1f, 0f);
+        blinkAnimator.setDuration(1050);
         blinkAnimator.addUpdateListener(anim -> {
             blinkIntensity = (Float) anim.getAnimatedValue();
             invalidateBorder();
@@ -537,6 +537,20 @@ public class ControlOverlayManager {
             borderPath.reset();
             borderPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
 
+            // Pure white-only flash on screenshot or UI dump (no colored segments underneath)
+            if (blinkIntensity > 0.15f) {
+                blinkPaint.setColor(CAPTURE_BLINK_GLOW);
+                blinkPaint.setStrokeWidth(strokePx * 2.8f);
+                blinkPaint.setAlpha(Math.round(135 * blinkIntensity));
+                canvas.drawPath(borderPath, blinkPaint);
+
+                blinkPaint.setColor(CAPTURE_BLINK_COLOR);
+                blinkPaint.setStrokeWidth(strokePx * 1.35f);
+                blinkPaint.setAlpha(Math.round(255 * blinkIntensity));
+                canvas.drawPath(borderPath, blinkPaint);
+                return;
+            }
+
             int baseColor = getStateColor();
             int lighterColor = blendWithWhite(baseColor, 0.58f);
 
@@ -562,19 +576,6 @@ public class ControlOverlayManager {
             darkSegPaint.setAlpha(255);
             darkSegPaint.setPathEffect(new DashPathEffect(new float[] { segLen, gapLen }, phase));
             canvas.drawPath(borderPath, darkSegPaint);
-
-            // 4. Crisp cyan/white double-flash on screenshot or UI dump
-            if (blinkIntensity > 0.01f) {
-                blinkPaint.setColor(CAPTURE_BLINK_GLOW);
-                blinkPaint.setStrokeWidth(strokePx * 3.0f);
-                blinkPaint.setAlpha(Math.round(180 * blinkIntensity));
-                canvas.drawPath(borderPath, blinkPaint);
-
-                blinkPaint.setColor(CAPTURE_BLINK_COLOR);
-                blinkPaint.setStrokeWidth(strokePx * 1.35f);
-                blinkPaint.setAlpha(Math.round(255 * blinkIntensity));
-                canvas.drawPath(borderPath, blinkPaint);
-            }
         }
     }
 

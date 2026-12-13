@@ -279,6 +279,24 @@ public class EngineManager {
             "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/on?state=$STATE&label=$ENC&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
             "    ;;\n" +
             "esac\n" +
+            "CONF=\"/root/.pocket-agy/app_access.conf\"\n" +
+            "if [ -f \"$CONF\" ] && grep -q '^MODE=allowlist$' \"$CONF\"; then\n" +
+            "  TARGET_PKG=\"\"\n" +
+            "  case \"$ARGS\" in\n" +
+            "    *\"monkey\"*\"-p \"*)\n" +
+            "      TARGET_PKG=$(printf '%s' \"$ARGS\" | sed -nE 's/.*-p[[:space:]]+([a-zA-Z0-9_\\.]+).*/\\1/p' | head -n1)\n" +
+            "      ;;\n" +
+            "    *\"am start\"*|*\"am force-stop\"*)\n" +
+            "      TARGET_PKG=$(printf '%s' \"$ARGS\" | sed -nE 's/.*(-n|force-stop)[[:space:]]+([a-zA-Z0-9_\\.]+).*/\\2/p' | head -n1)\n" +
+            "      ;;\n" +
+            "  esac\n" +
+            "  if [ -n \"$TARGET_PKG\" ] && [ \"$TARGET_PKG\" != \"io.github.sombra335.pocketagy\" ]; then\n" +
+            "    if ! grep -Fxq \"$TARGET_PKG\" \"$CONF\"; then\n" +
+            "      echo \"Blocked by Pocket AGY App Access Control: $TARGET_PKG is not allowed (enable it in Settings -> Apps).\" >&2\n" +
+            "      exit 1\n" +
+            "    fi\n" +
+            "  fi\n" +
+            "fi\n" +
             "exec \"$REAL_ADB\" \"$@\"\n";
         writeText(wrapper, script);
         wrapper.setExecutable(true, false);
@@ -450,10 +468,34 @@ public class EngineManager {
 
         md.append("## Connectivity & Recovery Notes\n");
         md.append("- Android's Wireless Debugging turns off when Wi-Fi disconnects, whereas `adb tcpip 5555` persists on Mobile Data until the phone reboots.\n");
-        md.append("- If `adb devices` is empty or `unauthorized`, inform the user to reconnect or pair in the Pocket AGY app under **Settings -> Phone Control (Wireless ADB)**.\n");
+        md.append("- If `adb devices` is empty or `unauthorized`, inform the user to reconnect or pair in the Pocket AGY app under **Settings -> ADB & Files**.\n");
+        android.content.SharedPreferences p = ctx.getSharedPreferences(DaemonService.PREFS_NAME, Context.MODE_PRIVATE);
+        if (p.getBoolean("restrict_apps", false)) {
+            md.append("- **App Access Control is ACTIVE**: Only interact with packages listed in `/root/.pocket-agy/app_access.conf`.\n");
+        }
 
         File geminiMd = new File(getRootfsDir(ctx), "root/.gemini/GEMINI.md");
         writeText(geminiMd, md.toString());
+        syncAllowedApps(ctx);
+    }
+
+    public static void syncAllowedApps(Context ctx) {
+        try {
+            android.content.SharedPreferences p = ctx.getSharedPreferences(DaemonService.PREFS_NAME, Context.MODE_PRIVATE);
+            boolean restrict = p.getBoolean("restrict_apps", false);
+            java.util.Set<String> allowed = p.getStringSet("allowed_apps", new java.util.HashSet<>());
+            StringBuilder sb = new StringBuilder();
+            sb.append(restrict ? "MODE=allowlist\n" : "MODE=all\n");
+            if (allowed != null) {
+                for (String pkg : allowed) {
+                    if (pkg != null && !pkg.trim().isEmpty()) {
+                        sb.append(pkg.trim()).append('\n');
+                    }
+                }
+            }
+            File conf = new File(getRootfsDir(ctx), "root/.pocket-agy/app_access.conf");
+            writeText(conf, sb.toString());
+        } catch (Exception ignored) {}
     }
 
     public static String pairAndConnectAdb(Context ctx, String pairPort, String pairCode, String connPort) throws Exception {

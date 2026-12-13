@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -21,8 +22,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -108,13 +111,28 @@ public class MainActivity extends Activity {
     private Switch settingsCaptureFlashSwitch;
     private TextView settingsStorageBadge;
     private boolean lastStorageGranted = false;
-    private Button tabAgentBtn, tabOverlayBtn, tabAdbBtn;
-    private LinearLayout cardAgent, cardAdb, cardOverlay, cardShared, cardPerms, cardMore;
+    private Button tabAgentBtn, tabOverlayBtn, tabAppsBtn, tabAdbBtn;
+    private LinearLayout cardAgent, cardAdb, cardOverlay, cardApps, cardShared, cardPerms, cardMore;
     private int activeSettingsTab = 0;
+    private Switch settingsRestrictAppsSwitch;
+    private EditText settingsAppSearchInput;
+    private TextView settingsAppCountBadge;
+    private LinearLayout settingsAppListContainer;
+    private java.util.List<AppEntry> installedAppsCache = new java.util.ArrayList<>();
+    private final java.util.Set<String> allowedAppsSet = new java.util.HashSet<>();
     private Button permAutoBtn, permAskBtn, permStrictBtn;
     private Switch settingsAcceptEditsSwitch;
     private Switch settingsAutoArtifactsSwitch;
     private Switch settingsAllowOutsideSwitch;
+
+    private static class AppEntry {
+        final String label;
+        final String packageName;
+        AppEntry(String label, String packageName) {
+            this.label = label;
+            this.packageName = packageName;
+        }
+    }
 
     private AdbDiscoveryHelper adbDiscovery;
     private Process loginProcess;
@@ -127,6 +145,22 @@ public class MainActivity extends Activity {
         public void onReceive(Context context, Intent intent) {
             boolean isRunning = intent.getBooleanExtra(DaemonService.EXTRA_RUNNING, false);
             updateDaemonUi(isRunning);
+        }
+    };
+
+    private final BroadcastReceiver pairingReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            boolean ok = intent.getBooleanExtra(PairingNotificationHelper.EXTRA_SUCCESS, false);
+            String msg = intent.getStringExtra(PairingNotificationHelper.EXTRA_MESSAGE);
+            if (settingsAdbOutput != null) {
+                settingsAdbOutput.setVisibility(View.VISIBLE);
+                settingsAdbOutput.setTextColor(Color.parseColor(ok ? "#10B981" : "#F87171"));
+                settingsAdbOutput.setText(msg != null ? msg : (ok ? "Paired!" : "Pairing failed"));
+            }
+            if (settingsView != null && settingsView.getVisibility() == View.VISIBLE) {
+                checkAdbStatusAsync();
+            }
         }
     };
 
@@ -143,7 +177,7 @@ public class MainActivity extends Activity {
 
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
-        rootLayout.setBackgroundColor(Color.parseColor("#0B0E14"));
+        rootLayout.setBackgroundColor(Color.parseColor("#030303"));
         rootLayout.setFitsSystemWindows(true);
 
         buildWorkspaceView();
@@ -161,10 +195,13 @@ public class MainActivity extends Activity {
         applyResponsiveLayout();
 
         IntentFilter filter = new IntentFilter(DaemonService.ACTION_STATUS);
+        IntentFilter pairFilter = new IntentFilter(PairingNotificationHelper.ACTION_PAIRING_RESULT);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            registerReceiver(pairingReceiver, pairFilter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(statusReceiver, filter);
+            registerReceiver(pairingReceiver, pairFilter);
         }
 
         refreshMode();
@@ -209,15 +246,15 @@ public class MainActivity extends Activity {
         // Clean Google/Antigravity Header Bar
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(Color.parseColor("#11161F"));
+        bar.setBackgroundColor(Color.parseColor("#0A0A0A"));
         bar.setPadding(dp(12), dp(8), dp(12), dp(8));
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
         brandTitleText = new TextView(this);
         brandTitleText.setText("Pocket AGY");
-        brandTitleText.setTextColor(Color.parseColor("#F8FAFC"));
+        brandTitleText.setTextColor(Color.parseColor("#FFFFFF"));
         brandTitleText.setTextSize(16f);
-        brandTitleText.setTypeface(null, Typeface.BOLD);
+        brandTitleText.setTypeface(Typeface.SERIF, Typeface.BOLD);
         bar.addView(brandTitleText);
 
         devicePillBtn = new TextView(this);
@@ -229,7 +266,7 @@ public class MainActivity extends Activity {
         devicePillBtn.setEllipsize(TextUtils.TruncateAt.END);
         devicePillBtn.setGravity(Gravity.CENTER_VERTICAL);
         devicePillBtn.setMinHeight(dp(36));
-        devicePillBtn.setBackground(pillDrawable("#172030", "#2A3A52", 18));
+        devicePillBtn.setBackground(pillDrawable("#121216", "#26FFFFFF", 18));
         devicePillBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
         devicePillBtn.setOnClickListener(v -> {
             if (DaemonService.isRunning()) stopDaemonService();
@@ -256,7 +293,7 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View divider = new View(this);
-        divider.setBackgroundColor(Color.parseColor("#1E293B"));
+        divider.setBackgroundColor(Color.parseColor("#1AFFFFFF"));
         workspaceView.addView(divider, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
@@ -269,7 +306,7 @@ public class MainActivity extends Activity {
     private void buildOnboardingView() {
         onboardingView = new ScrollView(this);
         onboardingView.setFillViewport(true);
-        onboardingView.setBackgroundColor(Color.parseColor("#0B0E14"));
+        onboardingView.setBackgroundColor(Color.parseColor("#030303"));
 
         onboardingContainer = new LinearLayout(this);
         onboardingContainer.setOrientation(LinearLayout.VERTICAL);
@@ -373,13 +410,13 @@ public class MainActivity extends Activity {
     private void buildSettingsView() {
         settingsView = new LinearLayout(this);
         settingsView.setOrientation(LinearLayout.VERTICAL);
-        settingsView.setBackgroundColor(Color.parseColor("#0B0E14"));
+        settingsView.setBackgroundColor(Color.parseColor("#030303"));
         settingsView.setVisibility(View.GONE);
 
         // Top Bar with Back button
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setBackgroundColor(Color.parseColor("#11161F"));
+        topBar.setBackgroundColor(Color.parseColor("#0A0A0A"));
         topBar.setPadding(dp(14), dp(10), dp(14), dp(10));
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -391,9 +428,9 @@ public class MainActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText("Settings");
-        title.setTextColor(Color.parseColor("#F8FAFC"));
-        title.setTextSize(17f);
-        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(Color.parseColor("#FFFFFF"));
+        title.setTextSize(18f);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tLp.leftMargin = dp(14);
@@ -403,20 +440,22 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View divider = new View(this);
-        divider.setBackgroundColor(Color.parseColor("#1E293B"));
+        divider.setBackgroundColor(Color.parseColor("#1AFFFFFF"));
         settingsView.addView(divider, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
-        // Clean 3-tab switcher for Settings
+        // Clean 4-tab switcher for Settings
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        tabBar.setBackgroundColor(Color.parseColor("#11161F"));
-        tabBar.setPadding(dp(14), dp(6), dp(14), dp(10));
+        tabBar.setBackgroundColor(Color.parseColor("#0A0A0A"));
+        tabBar.setPadding(dp(14), dp(8), dp(14), dp(10));
         tabAgentBtn = makeChipBtn("Agent", v -> selectSettingsTab(0));
         tabOverlayBtn = makeChipBtn("Overlay", v -> selectSettingsTab(1));
-        tabAdbBtn = makeChipBtn("ADB & Files", v -> selectSettingsTab(2));
+        tabAppsBtn = makeChipBtn("Apps", v -> selectSettingsTab(2));
+        tabAdbBtn = makeChipBtn("ADB & Files", v -> selectSettingsTab(3));
         tabBar.addView(tabAgentBtn, chipLp(true));
         tabBar.addView(tabOverlayBtn, chipLp(true));
+        tabBar.addView(tabAppsBtn, chipLp(true));
         tabBar.addView(tabAdbBtn, chipLp(false));
         settingsView.addView(tabBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -506,9 +545,17 @@ public class MainActivity extends Activity {
             "4. Tap 'Enable Mobile-Data ADB (tcpip 5555)' to keep phone control working off Wi-Fi until reboot."
         ));
 
-        Button openDevBtn = makeSecondaryBtn("Open Developer Options");
+        Button openDevBtn = makeSecondaryBtn("Open Developer Options (+ Pairing Notification)");
         openDevBtn.setOnClickListener(v -> openDeveloperOptions());
         cardAdb.addView(openDevBtn);
+
+        Button showPairNotifBtn = makeSecondaryBtn("Show Pairing Code Notification");
+        showPairNotifBtn.setOnClickListener(v -> {
+            startAdbDiscovery();
+            PairingNotificationHelper.showPairingInputNotification(this, 0);
+            Toast.makeText(this, "Check your notification shade to enter the 6-digit code.", Toast.LENGTH_SHORT).show();
+        });
+        cardAdb.addView(showPairNotifBtn);
 
         settingsNsdHint = new TextView(this);
         settingsNsdHint.setText("Listening for Wireless Debugging ports on local network...");
@@ -563,7 +610,7 @@ public class MainActivity extends Activity {
         cardOverlay.addView(settingsOverlayBadge);
 
         cardOverlay.addView(makeCardDesc(
-            "Displays spinning alternating color segments on the active screen (Phone or Samsung DeX) + a draggable Stop pill: blue while acting, amber while thinking, and cyan blink on screenshots."
+            "Displays spinning alternating color segments on the active screen (Phone or Samsung DeX) + a draggable Stop pill: blue while acting, amber while thinking, and pure white flash on screenshots."
         ));
 
         settingsGrantOverlayBtn = makeSecondaryBtn("Grant Overlay Permission");
@@ -624,7 +671,7 @@ public class MainActivity extends Activity {
         cardOverlay.addView(settingsOverlayPillSwitch);
 
         settingsCaptureFlashSwitch = new Switch(this);
-        settingsCaptureFlashSwitch.setText("Flash cyan frame when taking screenshots");
+        settingsCaptureFlashSwitch.setText("Flash white frame when taking screenshots");
         settingsCaptureFlashSwitch.setTextColor(Color.parseColor("#CBD5E1"));
         settingsCaptureFlashSwitch.setTextSize(13f);
         settingsCaptureFlashSwitch.setPadding(0, dp(4), 0, dp(10));
@@ -654,6 +701,54 @@ public class MainActivity extends Activity {
         previewRow.addView(previewCaptureBtn, chipLp(false));
         cardOverlay.addView(previewRow);
         content.addView(cardOverlay);
+
+        // Card 3B: App Access Control
+        cardApps = makeCard();
+        cardApps.addView(makeCardTitle("App Access Control"));
+        cardApps.addView(makeCardDesc(
+            "Choose which installed apps Pocket AGY is allowed to launch or automate via self-ADB."
+        ));
+
+        settingsAppCountBadge = new TextView(this);
+        settingsAppCountBadge.setTextSize(13f);
+        settingsAppCountBadge.setPadding(0, 0, 0, dp(8));
+        cardApps.addView(settingsAppCountBadge);
+
+        settingsRestrictAppsSwitch = new Switch(this);
+        settingsRestrictAppsSwitch.setText("Restrict agent to selected apps only");
+        settingsRestrictAppsSwitch.setTextColor(Color.parseColor("#E2E8F0"));
+        settingsRestrictAppsSwitch.setTextSize(13f);
+        settingsRestrictAppsSwitch.setPadding(0, dp(4), 0, dp(10));
+        settingsRestrictAppsSwitch.setOnCheckedChangeListener((btn, checked) -> {
+            prefs.edit().putBoolean("restrict_apps", checked).apply();
+            EngineManager.syncAllowedApps(this);
+            refreshAppAccessBadge();
+        });
+        cardApps.addView(settingsRestrictAppsSwitch);
+
+        LinearLayout appActionRow = makeChipRow();
+        Button allowAllAppsBtn = makeChipBtn("Select All", v -> setAllAppsAllowed(true));
+        Button clearAppsBtn = makeChipBtn("Clear All", v -> setAllAppsAllowed(false));
+        appActionRow.addView(allowAllAppsBtn, chipLp(true));
+        appActionRow.addView(clearAppsBtn, chipLp(false));
+        cardApps.addView(appActionRow);
+
+        settingsAppSearchInput = makeInput("Filter installed apps...");
+        settingsAppSearchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                renderFilteredAppsList(s != null ? s.toString() : "");
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        cardApps.addView(settingsAppSearchInput);
+
+        settingsAppListContainer = new LinearLayout(this);
+        settingsAppListContainer.setOrientation(LinearLayout.VERTICAL);
+        settingsAppListContainer.setPadding(0, dp(10), 0, 0);
+        cardApps.addView(settingsAppListContainer);
+
+        content.addView(cardApps);
 
         // Card 3b: Common Shared Storage Folder
         cardShared = makeCard();
@@ -775,6 +870,7 @@ public class MainActivity extends Activity {
         settingsConnPort.setText(savedPort);
         refreshSettingsStatus();
         refreshOverlayAndCliUi();
+        loadAllowedAppsState();
         selectSettingsTab(activeSettingsTab);
         checkAdbStatusAsync();
         startAdbDiscovery();
@@ -802,13 +898,146 @@ public class MainActivity extends Activity {
         activeSettingsTab = tabIndex;
         styleChip(tabAgentBtn, tabIndex == 0);
         styleChip(tabOverlayBtn, tabIndex == 1);
-        styleChip(tabAdbBtn, tabIndex == 2);
+        styleChip(tabAppsBtn, tabIndex == 2);
+        styleChip(tabAdbBtn, tabIndex == 3);
         if (cardAgent != null) cardAgent.setVisibility(tabIndex == 0 ? View.VISIBLE : View.GONE);
         if (cardPerms != null) cardPerms.setVisibility(tabIndex == 0 ? View.VISIBLE : View.GONE);
         if (cardMore != null) cardMore.setVisibility(tabIndex == 0 ? View.VISIBLE : View.GONE);
         if (cardOverlay != null) cardOverlay.setVisibility(tabIndex == 1 ? View.VISIBLE : View.GONE);
-        if (cardAdb != null) cardAdb.setVisibility(tabIndex == 2 ? View.VISIBLE : View.GONE);
-        if (cardShared != null) cardShared.setVisibility(tabIndex == 2 ? View.VISIBLE : View.GONE);
+        if (cardApps != null) {
+            cardApps.setVisibility(tabIndex == 2 ? View.VISIBLE : View.GONE);
+            if (tabIndex == 2 && installedAppsCache.isEmpty()) {
+                loadInstalledAppsAsync();
+            }
+        }
+        if (cardAdb != null) cardAdb.setVisibility(tabIndex == 3 ? View.VISIBLE : View.GONE);
+        if (cardShared != null) cardShared.setVisibility(tabIndex == 3 ? View.VISIBLE : View.GONE);
+    }
+
+    private void loadAllowedAppsState() {
+        allowedAppsSet.clear();
+        java.util.Set<String> saved = prefs.getStringSet("allowed_apps", null);
+        if (saved != null) allowedAppsSet.addAll(saved);
+        if (settingsRestrictAppsSwitch != null) {
+            settingsRestrictAppsSwitch.setChecked(prefs.getBoolean("restrict_apps", false));
+        }
+        refreshAppAccessBadge();
+    }
+
+    private void refreshAppAccessBadge() {
+        if (settingsAppCountBadge == null) return;
+        boolean restrict = prefs.getBoolean("restrict_apps", false);
+        if (!restrict) {
+            settingsAppCountBadge.setText("Access mode: ● All installed apps allowed");
+            settingsAppCountBadge.setTextColor(Color.parseColor("#10B981"));
+        } else {
+            settingsAppCountBadge.setText("Access mode: ● Allowlist (" + allowedAppsSet.size() + " apps selected)");
+            settingsAppCountBadge.setTextColor(Color.parseColor("#A78BFA"));
+        }
+    }
+
+    private void setAllAppsAllowed(boolean allow) {
+        allowedAppsSet.clear();
+        if (allow) {
+            for (AppEntry app : installedAppsCache) {
+                allowedAppsSet.add(app.packageName);
+            }
+        }
+        prefs.edit().putStringSet("allowed_apps", new java.util.HashSet<>(allowedAppsSet)).apply();
+        EngineManager.syncAllowedApps(this);
+        refreshAppAccessBadge();
+        String q = settingsAppSearchInput != null ? settingsAppSearchInput.getText().toString() : "";
+        renderFilteredAppsList(q);
+    }
+
+    private void loadInstalledAppsAsync() {
+        if (settingsAppListContainer == null) return;
+        settingsAppListContainer.removeAllViews();
+        TextView loading = new TextView(this);
+        loading.setText("Loading installed apps...");
+        loading.setTextColor(Color.parseColor("#94A3B8"));
+        loading.setTextSize(12f);
+        settingsAppListContainer.addView(loading);
+
+        new Thread(() -> {
+            PackageManager pm = getPackageManager();
+            Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+            mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            java.util.List<ResolveInfo> resolved = pm.queryIntentActivities(mainIntent, 0);
+            java.util.Map<String, AppEntry> dedup = new java.util.HashMap<>();
+            for (ResolveInfo ri : resolved) {
+                if (ri.activityInfo == null) continue;
+                String pkg = ri.activityInfo.packageName;
+                if (pkg == null || pkg.equals(getPackageName()) || dedup.containsKey(pkg)) continue;
+                CharSequence cs = ri.loadLabel(pm);
+                String label = cs != null ? cs.toString() : pkg;
+                dedup.put(pkg, new AppEntry(label, pkg));
+            }
+            java.util.List<AppEntry> sorted = new java.util.ArrayList<>(dedup.values());
+            sorted.sort((a, b) -> a.label.compareToIgnoreCase(b.label));
+            handler.post(() -> {
+                installedAppsCache = sorted;
+                String q = settingsAppSearchInput != null ? settingsAppSearchInput.getText().toString() : "";
+                renderFilteredAppsList(q);
+            });
+        }).start();
+    }
+
+    private void renderFilteredAppsList(String query) {
+        if (settingsAppListContainer == null) return;
+        settingsAppListContainer.removeAllViews();
+        String q = query != null ? query.trim().toLowerCase(java.util.Locale.US) : "";
+        int shown = 0;
+        for (final AppEntry app : installedAppsCache) {
+            if (!q.isEmpty()
+                && !app.label.toLowerCase(java.util.Locale.US).contains(q)
+                && !app.packageName.toLowerCase(java.util.Locale.US).contains(q)) {
+                continue;
+            }
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.setBackground(pillDrawable("#050507", "#1AFFFFFF", 14));
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = dp(8);
+
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            TextView nameTv = new TextView(this);
+            nameTv.setText(app.label);
+            nameTv.setTextColor(Color.parseColor("#FFFFFF"));
+            nameTv.setTextSize(13f);
+            nameTv.setTypeface(null, Typeface.BOLD);
+            TextView pkgTv = new TextView(this);
+            pkgTv.setText(app.packageName);
+            pkgTv.setTextColor(Color.parseColor("#71717A"));
+            pkgTv.setTextSize(11f);
+            textCol.addView(nameTv);
+            textCol.addView(pkgTv);
+            row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Switch sw = new Switch(this);
+            sw.setChecked(allowedAppsSet.contains(app.packageName));
+            sw.setOnCheckedChangeListener((b, checked) -> {
+                if (checked) allowedAppsSet.add(app.packageName);
+                else allowedAppsSet.remove(app.packageName);
+                prefs.edit().putStringSet("allowed_apps", new java.util.HashSet<>(allowedAppsSet)).apply();
+                EngineManager.syncAllowedApps(this);
+                refreshAppAccessBadge();
+            });
+            row.addView(sw);
+            settingsAppListContainer.addView(row, rLp);
+            shown++;
+        }
+        if (shown == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("No matching launchable apps found.");
+            empty.setTextColor(Color.parseColor("#71717A"));
+            empty.setTextSize(12f);
+            settingsAppListContainer.addView(empty);
+        }
     }
 
     private void setOverlaySpin(String dir) {
@@ -996,13 +1225,13 @@ public class MainActivity extends Activity {
     private void styleChip(Button b, boolean selected) {
         if (b == null) return;
         if (selected) {
-            b.setTextColor(Color.parseColor("#0B0E14"));
+            b.setTextColor(Color.parseColor("#FFFFFF"));
             b.setTypeface(null, Typeface.BOLD);
-            b.setBackground(pillDrawable("#8AB4F8", "#8AB4F8", 10));
+            b.setBackground(pillDrawable("#8B5CF6", "#A78BFA", 12));
         } else {
-            b.setTextColor(Color.parseColor("#E2E8F0"));
+            b.setTextColor(Color.parseColor("#A1A1AA"));
             b.setTypeface(null, Typeface.NORMAL);
-            b.setBackground(pillDrawable("#1E293B", "#334155", 10));
+            b.setBackground(pillDrawable("#0A0A0A", "#1AFFFFFF", 12));
         }
     }
 
@@ -1123,7 +1352,8 @@ public class MainActivity extends Activity {
                     settingsPairPort.setText(String.valueOf(port));
                 }
                 settingsNsdHint.setText("Detected Wireless Debugging pairing port: " + port);
-                settingsNsdHint.setTextColor(Color.parseColor("#34D399"));
+                settingsNsdHint.setTextColor(Color.parseColor("#10B981"));
+                PairingNotificationHelper.showPairingInputNotification(MainActivity.this, port);
             }
 
             @Override
@@ -1132,8 +1362,9 @@ public class MainActivity extends Activity {
                 if (current.isEmpty() || "5555".equals(current)) {
                     settingsConnPort.setText(String.valueOf(port));
                 }
+                prefs.edit().putInt(PairingNotificationHelper.KEY_LAST_CONNECT_PORT, port).apply();
                 settingsNsdHint.setText("Detected Wireless Debugging connection port: " + port);
-                settingsNsdHint.setTextColor(Color.parseColor("#34D399"));
+                settingsNsdHint.setTextColor(Color.parseColor("#10B981"));
             }
         });
         adbDiscovery.start();
@@ -1323,6 +1554,8 @@ public class MainActivity extends Activity {
     }
 
     private void openDeveloperOptions() {
+        startAdbDiscovery();
+        PairingNotificationHelper.showPairingInputNotification(this, 0);
         try {
             startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
         } catch (Exception e) {
@@ -1345,7 +1578,7 @@ public class MainActivity extends Activity {
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(wv, true);
 
-        wv.setBackgroundColor(Color.parseColor("#0B0E14"));
+        wv.setBackgroundColor(Color.parseColor("#030303"));
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -1382,7 +1615,7 @@ public class MainActivity extends Activity {
     private LinearLayout makeCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pillDrawable("#131822", "#1E293B"));
+        card.setBackground(pillDrawable("#0A0A0A", "#1AFFFFFF", 20));
         card.setPadding(dp(18), dp(16), dp(18), dp(16));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1394,9 +1627,9 @@ public class MainActivity extends Activity {
     private TextView makeCardTitle(String t) {
         TextView tv = new TextView(this);
         tv.setText(t);
-        tv.setTextColor(Color.parseColor("#F1F5F9"));
-        tv.setTextSize(16f);
-        tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(Color.parseColor("#FFFFFF"));
+        tv.setTextSize(17f);
+        tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
         tv.setPadding(0, dp(2), 0, dp(4));
         return tv;
     }
@@ -1404,7 +1637,7 @@ public class MainActivity extends Activity {
     private TextView makeCardDesc(String t) {
         TextView tv = new TextView(this);
         tv.setText(t);
-        tv.setTextColor(Color.parseColor("#94A3B8"));
+        tv.setTextColor(Color.parseColor("#A1A1AA"));
         tv.setTextSize(13f);
         tv.setPadding(0, 0, 0, dp(10));
         return tv;
@@ -1413,7 +1646,7 @@ public class MainActivity extends Activity {
     private TextView makeFieldLabel(String t) {
         TextView tv = new TextView(this);
         tv.setText(t);
-        tv.setTextColor(Color.parseColor("#CBD5E1"));
+        tv.setTextColor(Color.parseColor("#D4D4D8"));
         tv.setTextSize(12f);
         tv.setPadding(0, dp(10), 0, dp(2));
         return tv;
@@ -1423,9 +1656,9 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(t);
         b.setAllCaps(false);
-        b.setTextColor(Color.parseColor("#0B0E14"));
+        b.setTextColor(Color.parseColor("#030303"));
         b.setTypeface(null, Typeface.BOLD);
-        b.setBackground(pillDrawable("#8AB4F8", "#8AB4F8", 14));
+        b.setBackground(pillDrawable("#FFFFFF", "#FFFFFF", 99));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
         lp.topMargin = dp(10);
@@ -1437,8 +1670,8 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(t);
         b.setAllCaps(false);
-        b.setTextColor(Color.parseColor("#E2E8F0"));
-        b.setBackground(pillDrawable("#1E293B", "#334155", 14));
+        b.setTextColor(Color.parseColor("#FFFFFF"));
+        b.setBackground(pillDrawable("#0E0E12", "#26FFFFFF", 16));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
         lp.topMargin = dp(8);
@@ -1455,8 +1688,8 @@ public class MainActivity extends Activity {
         b.setMinimumWidth(0);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
-        b.setTextColor(Color.parseColor("#E2E8F0"));
-        b.setBackground(pillDrawable("#1E293B", "#334155", 18));
+        b.setTextColor(Color.parseColor("#FFFFFF"));
+        b.setBackground(pillDrawable("#121216", "#26FFFFFF", 99));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         lp.leftMargin = dp(8);
@@ -1468,11 +1701,11 @@ public class MainActivity extends Activity {
     private EditText makeInput(String hint) {
         EditText et = new EditText(this);
         et.setHint(hint);
-        et.setHintTextColor(Color.parseColor("#64748B"));
-        et.setTextColor(Color.parseColor("#F1F5F9"));
+        et.setHintTextColor(Color.parseColor("#71717A"));
+        et.setTextColor(Color.parseColor("#FFFFFF"));
         et.setTextSize(13f);
         et.setSingleLine(true);
-        et.setBackground(pillDrawable("#0B0E14", "#334155", 12));
+        et.setBackground(pillDrawable("#050507", "#26FFFFFF", 12));
         et.setPadding(dp(14), dp(12), dp(14), dp(12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1577,6 +1810,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         stopAdbDiscovery();
         try { unregisterReceiver(statusReceiver); } catch (Exception ignored) {}
+        try { unregisterReceiver(pairingReceiver); } catch (Exception ignored) {}
         if (isFinishing() && prefs.getBoolean(KEY_STOP_ON_EXIT, true)) {
             stopDaemonService();
         }
