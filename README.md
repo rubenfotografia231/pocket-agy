@@ -1,0 +1,43 @@
+# Pocket AGY
+
+> **Unofficial / Trademark Disclaimer:** Pocket AGY is an independent open-source Android host wrapper and is **not** affiliated with, endorsed by, or sponsored by Google LLC. "Google" and "Antigravity" are trademarks of Google LLC. This repository contains **no** proprietary Google binaries or source code; when you run setup on your device, official tools are fetched directly from Google's servers subject to Google's Terms of Service.
+
+Pocket AGY lets you run an ARM64 Linux CLI agent (`agy`) locally on an Android phone or Samsung DeX setup—with **no Termux or external PC required**.
+
+## Features
+
+- **100% Self-Contained Host:** Bundles open-source ARM64 `proot` binaries (`lib/arm64-v8a/`) and installs a lightweight Ubuntu 24.04 ARM64 base + `adb` + `agy` inside the app's private storage (~35 MB) with a visual progress bar.
+- **Dynamic Device Identity:** Automatically registers your phone's real device name (customizable in Settings) instead of `localhost`.
+- **Responsive Phone & DeX UI:** Adapts between compact portrait phone screens (safe-area insets, compact header pills) and desktop/Samsung DeX windows.
+- **PC-Like Foreground Lifecycle:** Starts the local remote-control foreground service when opened and cleanly stops it when closed (toggleable in Settings).
+- **Wi-Fi & Mobile Data:** Works over both Wi-Fi and Mobile Data.
+- **Wireless ADB Discovery & Self-Control:** Includes an in-app step-by-step Wireless Debugging tutorial, automatic mDNS port discovery (`NsdManager`), and an auto-generated `~/.gemini/GEMINI.md` context file so the agent knows it is running on an Android device.
+
+## 5-Minute Setup (No PC Required)
+
+1. Build or install `pocket-agy.apk` on an ARM64 Android phone (Android 8.0+).
+2. Open **Pocket AGY** and tap **Install Engine** (~35 MB download).
+3. Tap **Sign in with Google**, select your account in the browser, and paste the authorization code to verify.
+4. *(Optional)* Follow **Phone Control (Wireless ADB)** in Setup or **Settings** to pair self-ADB (`127.0.0.1`) without a PC.
+5. Tap **Launch Workspace**.
+
+### Optional: Persistent Self-ADB on Mobile Data
+Android's built-in Wireless Debugging turns off when Wi-Fi disconnects. If you connect once to a PC over USB/Wi-Fi and run `adb tcpip 5555`, `adbd` remains reachable on `127.0.0.1:5555` over Mobile Data until the device reboots.
+
+## Building from Source (Windows + Android SDK)
+
+Requires JDK 11+ and Android SDK (`build-tools` + `platforms`) installed locally:
+
+```powershell
+.\build.ps1
+```
+
+The signed APK is output to `dist\pocket-agy.apk`. On Samsung devices, install with `--user 0` to avoid Dual Messenger duplication:
+
+```powershell
+adb install --user 0 -r .\dist\pocket-agy.apk
+```
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for attributions and upstream sources of bundled native libraries.

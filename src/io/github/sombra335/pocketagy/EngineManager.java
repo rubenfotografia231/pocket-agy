@@ -1,0 +1,470 @@
+package io.github.sombra335.pocketagy;
+
+import android.content.Context;
+import android.os.Build;
+import android.provider.Settings;
+import android.system.Os;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.GZIPInputStream;
+
+public class EngineManager {
+
+    private static final String UBUNTU_BASE_URL =
+        "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz";
+
+    public interface ProgressListener {
+        void onProgress(int percent, String status);
+    }
+
+    public static String getDefaultDeviceName(Context ctx) {
+        try {
+            String name = Settings.Global.getString(ctx.getContentResolver(), "device_name");
+            if (name != null && !name.trim().isEmpty()) {
+                return name.trim();
+            }
+        } catch (Exception ignored) {}
+        return Build.MODEL != null ? Build.MODEL : "Android";
+    }
+
+    public static File getRootfsDir(Context ctx) {
+        return new File(ctx.getFilesDir(), "rootfs");
+    }
+
+    public static File getAgyBinary(Context ctx) {
+        return new File(getRootfsDir(ctx), "root/.local/bin/agy");
+    }
+
+    public static File getTokenFile(Context ctx) {
+        return new File(getRootfsDir(ctx), "root/.gemini/antigravity-cli/antigravity-oauth-token-unified");
+    }
+
+    public static File getLogFile(Context ctx) {
+        return new File(ctx.getFilesDir(), "daemon.log");
+    }
+
+    public static boolean isEngineInstalled(Context ctx) {
+        return getAgyBinary(ctx).exists();
+    }
+
+    public static boolean isLoggedIn(Context ctx) {
+        return getTokenFile(ctx).exists();
+    }
+
+    public static void ensureNativeEnv(Context ctx) throws Exception {
+        File libDir = new File(ctx.getFilesDir(), "lib");
+        File tmpDir = new File(ctx.getFilesDir(), "tmp");
+        if (!libDir.exists()) libDir.mkdirs();
+        if (!tmpDir.exists()) tmpDir.mkdirs();
+
+        String nativeDir = ctx.getApplicationInfo().nativeLibraryDir;
+        File tallocSrc = new File(nativeDir, "libtalloc.so");
+        File tallocLink = new File(libDir, "libtalloc.so.2");
+        if (tallocSrc.exists()) {
+            try { Os.remove(tallocLink.getAbsolutePath()); } catch (Exception ignored) {}
+            tallocLink.delete();
+            try {
+                Os.symlink(tallocSrc.getAbsolutePath(), tallocLink.getAbsolutePath());
+            } catch (Exception e) {
+                copyFile(tallocSrc, tallocLink);
+            }
+        }
+    }
+
+    public static ProcessBuilder createProotProcess(Context ctx, String bashCommand) throws Exception {
+        ensureNativeEnv(ctx);
+        String nativeDir = ctx.getApplicationInfo().nativeLibraryDir;
+        File prootBin = new File(nativeDir, "libproot.so");
+        File loaderBin = new File(nativeDir, "libproot-loader.so");
+        File rootfs = getRootfsDir(ctx);
+        File libDir = new File(ctx.getFilesDir(), "lib");
+        File tmpDir = new File(ctx.getFilesDir(), "tmp");
+        File rootfsTmp = new File(rootfs, "tmp");
+        if (!rootfsTmp.exists()) rootfsTmp.mkdirs();
+        rootfsTmp.setWritable(true, false);
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(prootBin.getAbsolutePath());
+        cmd.add("--kill-on-exit");
+        cmd.add("--link2symlink");
+        cmd.add("-0");
+        cmd.add("-r");
+        cmd.add(rootfs.getAbsolutePath());
+        cmd.add("-w");
+        cmd.add("/root");
+        for (String bind : Arrays.asList("/dev", "/proc", "/sys", "/system", "/vendor", "/apex", "/odm", "/product")) {
+            if (new File(bind).exists()) {
+                cmd.add("-b");
+                cmd.add(bind);
+            }
+        }
+        cmd.add("-b");
+        cmd.add("/dev/urandom:/dev/random");
+        cmd.add("/bin/bash");
+        cmd.add("-lc");
+        cmd.add(bashCommand);
+
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        Map<String, String> env = pb.environment();
+        env.put("LD_LIBRARY_PATH", libDir.getAbsolutePath() + ":" + nativeDir);
+        env.put("PROOT_LOADER", loaderBin.getAbsolutePath());
+        env.put("PROOT_TMP_DIR", tmpDir.getAbsolutePath());
+        env.put("HOME", "/root");
+        env.put("USER", "root");
+        env.put("TMPDIR", "/tmp");
+        env.put("TEMP", "/tmp");
+        env.put("TMP", "/tmp");
+        env.put("TERM", "xterm-256color");
+        env.put("LANG", "C.UTF-8");
+        env.put("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt");
+        env.put("CURL_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt");
+        env.put("PATH", "/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        env.put("DEBIAN_FRONTEND", "noninteractive");
+        pb.redirectErrorStream(true);
+        return pb;
+    }
+
+    public static String runProotAndCapture(Context ctx, String bashCommand) throws Exception {
+        Process p = createProotProcess(ctx, bashCommand).start();
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line).append('\n');
+            }
+        }
+        p.waitFor();
+        return sb.toString();
+    }
+
+    public static void installEngine(Context ctx, ProgressListener listener) throws Exception {
+        File rootfs = getRootfsDir(ctx);
+        if (!rootfs.exists()) rootfs.mkdirs();
+
+        if (!new File(rootfs, "bin/bash").exists()) {
+            File tarGz = new File(ctx.getCacheDir(), "ubuntu-base.tar.gz");
+            listener.onProgress(5, "Downloading Ubuntu ARM64 base (~30 MB)...");
+            downloadFile(UBUNTU_BASE_URL, tarGz, (pct) -> {
+                listener.onProgress(5 + (pct * 35 / 100), "Downloading Ubuntu ARM64 (" + pct + "%)...");
+            });
+
+            listener.onProgress(42, "Extracting Linux rootfs...");
+            extractTarGz(tarGz, rootfs);
+            tarGz.delete();
+        }
+
+        listener.onProgress(60, "Configuring DNS & environment...");
+        writeText(new File(rootfs, "etc/resolv.conf"), "nameserver 8.8.8.8\nnameserver 1.1.1.1\n");
+        writeText(new File(rootfs, "etc/hosts"), "127.0.0.1 localhost\n::1 localhost\n");
+        File rootHome = new File(rootfs, "root");
+        if (!rootHome.exists()) rootHome.mkdirs();
+
+        if (!new File(rootfs, "usr/bin/curl").exists()) {
+            listener.onProgress(65, "Installing curl, certificates & ADB...");
+            String aptCmd =
+                "set -e; " +
+                "apt-get update -y; " +
+                "apt-get install -y --no-install-recommends curl ca-certificates openssl procps android-tools-adb; " +
+                "update-ca-certificates --fresh || true; " +
+                "apt-get clean; rm -rf /var/lib/apt/lists/*";
+            String aptOut = runProotAndCapture(ctx, aptCmd);
+            if (!new File(rootfs, "usr/bin/curl").exists()) {
+                throw new RuntimeException("Package install failed:\n" + tail(aptOut, 15));
+            }
+        }
+
+        File caCrt = new File(rootfs, "etc/ssl/certs/ca-certificates.crt");
+        if (!caCrt.exists() || caCrt.length() < 1024) {
+            listener.onProgress(80, "Installing CA certificates bundle...");
+            if (caCrt.getParentFile() != null) caCrt.getParentFile().mkdirs();
+            try { Os.remove(caCrt.getAbsolutePath()); } catch (Exception ignored) {}
+            caCrt.delete();
+            downloadFile("https://curl.se/ca/cacert.pem", caCrt, (pct) -> {});
+        }
+
+        listener.onProgress(85, "Installing Antigravity CLI (agy)...");
+        File installSh = new File(rootfs, "tmp/install_agy.sh");
+        if (installSh.getParentFile() != null) installSh.getParentFile().mkdirs();
+        downloadFile("https://antigravity.google/cli/install.sh", installSh, (pct) -> {});
+        String agyOut = runProotAndCapture(ctx, "bash /tmp/install_agy.sh");
+        installSh.delete();
+        if (!isEngineInstalled(ctx)) {
+            throw new RuntimeException("Antigravity CLI install failed:\n" + tail(agyOut, 15));
+        }
+
+        writePhoneMemory(ctx, getDefaultDeviceName(ctx), "5555");
+        listener.onProgress(100, "Engine ready!");
+    }
+
+    public static void writePhoneMemory(Context ctx, String deviceName, String adbPort) throws Exception {
+        String safeName = (deviceName != null && !deviceName.trim().isEmpty())
+            ? deviceName.trim() : getDefaultDeviceName(ctx);
+        String safePort = (adbPort != null) ? adbPort.replaceAll("[^0-9]", "") : "";
+        if (safePort.isEmpty() || safePort.length() > 5) safePort = "5555";
+
+        String mfg = Build.MANUFACTURER != null ? Build.MANUFACTURER : "Android";
+        String model = Build.MODEL != null ? Build.MODEL : "Unknown";
+        String release = Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "Unknown";
+        int sdk = Build.VERSION.SDK_INT;
+        String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
+            ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+        boolean isSamsung = "samsung".equalsIgnoreCase(mfg);
+
+        StringBuilder md = new StringBuilder();
+        md.append("# Android Phone Runtime Identity & Control\n\n");
+        md.append("## Device & Environment\n");
+        md.append("- You are running **directly on this Android phone** inside a standalone Ubuntu 24.04 ARM64 `proot` environment hosted by the Pocket AGY Android app.\n");
+        md.append("- **Device Name:** `").append(safeName).append("`\n");
+        md.append("- **Hardware:** ").append(mfg).append(" `").append(model).append("` (`").append(abi).append("`)\n");
+        md.append("- **OS:** Android ").append(release).append(" (API ").append(sdk).append(")\n");
+        md.append("- **Container Notes:** No `systemd`/`systemctl` inside `proot`; `TMPDIR=/tmp`; works on both Wi-Fi and Mobile Data.\n\n");
+
+        md.append("## Full Phone Access via Local Self-ADB\n");
+        md.append("You have direct shell/UI control over this phone via `adb` (already installed in this environment).\n");
+        md.append("- **Default Target:** `127.0.0.1:").append(safePort).append("` (fallback `127.0.0.1:5555`).\n");
+        md.append("- **Before running ADB commands:** Check `adb devices`. If disconnected, run `adb connect 127.0.0.1:").append(safePort).append("` (or `adb connect 127.0.0.1:5555`). Always target the connected loopback device with `adb -s 127.0.0.1:<port> ...` if more than one entry appears.\n\n");
+
+        md.append("## Common Phone Control Commands\n");
+        md.append("- **Apps & Activities:**\n");
+        md.append("  - List installed user apps: `adb shell pm list packages --user 0`\n");
+        md.append("  - Launch app: `adb shell monkey -p <pkg> -c android.intent.category.LAUNCHER 1` or `adb shell am start -n <pkg>/<activity>`\n");
+        md.append("  - Stop app: `adb shell am force-stop <pkg>`\n");
+        md.append("- **System & Settings:**\n");
+        md.append("  - Read/write settings: `adb shell settings get|put system|secure|global <key> [value]`\n");
+        md.append("  - Hardware/state info: `adb shell dumpsys battery`, `adb shell dumpsys wifi`, `adb shell dumpsys notification --noredact`, `adb shell dumpsys audio`\n");
+        md.append("  - Toggle radios: `adb shell svc wifi enable|disable`, `adb shell svc data enable|disable`, `adb shell svc bluetooth enable|disable`\n");
+        md.append("- **Screen & UI Automation:**\n");
+        md.append("  - Screenshot: `adb shell screencap -p /data/local/tmp/screen.png && adb pull /data/local/tmp/screen.png /tmp/screen.png`\n");
+        md.append("  - Inspect UI tree: `adb shell uiautomator dump /data/local/tmp/ui.xml && adb shell cat /data/local/tmp/ui.xml`\n");
+        md.append("  - Input actions: `adb shell input tap X Y`, `adb shell input swipe X1 Y1 X2 Y2 MS`, `adb shell input text \"...\"`, `adb shell input keyevent KEYCODE_HOME|KEYCODE_BACK|KEYCODE_WAKEUP`\n");
+        md.append("- **Multi-Display / External Monitor (DeX):**\n");
+        md.append("  - Logical display IDs (for `input -d <id>` and `am start --display <id>`): `adb shell dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo'`\n");
+        md.append("  - Physical SurfaceFlinger display IDs (for `screencap -d <id> -p ...`): `adb shell dumpsys SurfaceFlinger --display-id`\n");
+        md.append("- **Phone Storage (`/sdcard`):**\n");
+        md.append("  - Inspect/transfer user files via `adb shell ls /sdcard`, `adb pull /sdcard/... /tmp/...`, `adb push /tmp/... /sdcard/...`\n\n");
+
+        if (isSamsung) {
+            md.append("## Samsung One UI Rule\n");
+            md.append("- Always pass `--user 0` when installing or uninstalling packages (`adb install --user 0 -r ...`, `adb shell pm uninstall --user 0 ...`) so apps are never duplicated into Samsung Dual Messenger (`user 95`).\n\n");
+        }
+
+        md.append("## Connectivity & Recovery Notes\n");
+        md.append("- Android's Wireless Debugging turns off when Wi-Fi disconnects, whereas `adb tcpip 5555` persists on Mobile Data until the phone reboots.\n");
+        md.append("- If `adb devices` is empty or `unauthorized`, inform the user to reconnect or pair in the Pocket AGY app under **Settings -> Phone Control (Wireless ADB)**.\n");
+
+        File geminiMd = new File(getRootfsDir(ctx), "root/.gemini/GEMINI.md");
+        writeText(geminiMd, md.toString());
+    }
+
+    public static String pairAndConnectAdb(Context ctx, String pairPort, String pairCode, String connPort) throws Exception {
+        String pPort = pairPort != null ? pairPort.replaceAll("[^0-9]", "") : "";
+        String pCode = pairCode != null ? pairCode.replaceAll("[^0-9]", "") : "";
+        String cPort = connPort != null ? connPort.replaceAll("[^0-9]", "") : "";
+
+        StringBuilder out = new StringBuilder();
+        if (!pPort.isEmpty() && !pCode.isEmpty()) {
+            String pairOut = runProotAndCapture(ctx, "adb pair 127.0.0.1:" + pPort + " " + pCode);
+            out.append(pairOut);
+            if (pairOut.contains("Failed") || pairOut.contains("error:")) {
+                return out.toString();
+            }
+        }
+        String targetPort = !cPort.isEmpty() ? cPort : "5555";
+        String connOut = runProotAndCapture(ctx, "adb connect 127.0.0.1:" + targetPort + " && adb devices");
+        out.append(connOut);
+        return out.toString();
+    }
+
+    public static String getAdbDevices(Context ctx) throws Exception {
+        return runProotAndCapture(ctx, "adb devices");
+    }
+
+    private interface DownloadProgress {
+        void onPercent(int pct);
+    }
+
+    private static void downloadFile(String urlStr, File outFile, DownloadProgress cb) throws Exception {
+        URL url = new URL(urlStr);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setInstanceFollowRedirects(true);
+        int code = conn.getResponseCode();
+        if (code >= 400) throw new RuntimeException("HTTP " + code + " downloading " + urlStr);
+        long total = conn.getContentLengthLong();
+        try (InputStream in = new BufferedInputStream(conn.getInputStream());
+             FileOutputStream out = new FileOutputStream(outFile)) {
+            byte[] buf = new byte[16384];
+            long read = 0;
+            int n;
+            int lastPct = -1;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+                read += n;
+                if (total > 0) {
+                    int pct = (int) (read * 100 / total);
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        cb.onPercent(pct);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void extractTarGz(File tarGz, File destDir) throws Exception {
+        byte[] header = new byte[512];
+        byte[] buf = new byte[16384];
+        try (GZIPInputStream gis = new GZIPInputStream(new BufferedInputStream(new FileInputStream(tarGz)))) {
+            while (true) {
+                int hRead = readFully(gis, header, 0, 512);
+                if (hRead < 512 || isZeroBlock(header)) break;
+
+                String name = parseString(header, 0, 100);
+                if (name.startsWith("./")) name = name.substring(2);
+                byte type = header[156];
+                long size = parseOctal(header, 124, 12);
+                String linkName = parseString(header, 157, 100);
+
+                // USTAR prefix
+                String prefix = parseString(header, 345, 155);
+                if (!prefix.isEmpty()) {
+                    if (prefix.startsWith("./")) prefix = prefix.substring(2);
+                    if (!prefix.isEmpty()) name = prefix + "/" + name;
+                }
+
+                if (!name.isEmpty()) {
+                    File target = new File(destDir, name);
+                    if (type == '5') {
+                        target.mkdirs();
+                    } else if (type == '2') {
+                        if (target.getParentFile() != null) target.getParentFile().mkdirs();
+                        if (target.exists()) target.delete();
+                        try {
+                            Os.symlink(linkName, target.getAbsolutePath());
+                        } catch (Exception ignored) {}
+                    } else if (type == '1') {
+                        if (target.getParentFile() != null) target.getParentFile().mkdirs();
+                        File orig = new File(destDir, linkName.startsWith("./") ? linkName.substring(2) : linkName);
+                        if (orig.exists()) {
+                            try {
+                                Os.link(orig.getAbsolutePath(), target.getAbsolutePath());
+                            } catch (Exception e) {
+                                copyFile(orig, target);
+                            }
+                        }
+                    } else if (type == '0' || type == 0) {
+                        if (target.getParentFile() != null) target.getParentFile().mkdirs();
+                        try (FileOutputStream fos = new FileOutputStream(target)) {
+                            long rem = size;
+                            while (rem > 0) {
+                                int toRead = (int) Math.min(buf.length, rem);
+                                int r = gis.read(buf, 0, toRead);
+                                if (r == -1) break;
+                                fos.write(buf, 0, r);
+                                rem -= r;
+                            }
+                        }
+                        int mode = (int) parseOctal(header, 100, 8);
+                        if ((mode & 0111) != 0) {
+                            target.setExecutable(true, false);
+                        }
+                        size = 0; // already consumed
+                    }
+                }
+
+                if (size > 0) {
+                    skipFully(gis, size);
+                }
+                long pad = (512 - (size % 512)) % 512;
+                if (type == '0' || type == 0) {
+                    // For regular files, we consumed 'size' bytes, so compute pad from original size
+                    long origSize = parseOctal(header, 124, 12);
+                    pad = (512 - (origSize % 512)) % 512;
+                }
+                if (pad > 0) skipFully(gis, pad);
+            }
+        }
+    }
+
+    private static int readFully(InputStream in, byte[] b, int off, int len) throws Exception {
+        int total = 0;
+        while (total < len) {
+            int r = in.read(b, off + total, len - total);
+            if (r == -1) break;
+            total += r;
+        }
+        return total;
+    }
+
+    private static void skipFully(InputStream in, long n) throws Exception {
+        byte[] tmp = new byte[4096];
+        long rem = n;
+        while (rem > 0) {
+            int r = in.read(tmp, 0, (int) Math.min(tmp.length, rem));
+            if (r == -1) break;
+            rem -= r;
+        }
+    }
+
+    private static boolean isZeroBlock(byte[] b) {
+        for (byte v : b) if (v != 0) return false;
+        return true;
+    }
+
+    private static String parseString(byte[] b, int off, int len) {
+        int end = off;
+        while (end < off + len && b[end] != 0) end++;
+        return new String(b, off, end - off, StandardCharsets.UTF_8);
+    }
+
+    private static long parseOctal(byte[] b, int off, int len) {
+        long val = 0;
+        int i = off;
+        int end = off + len;
+        while (i < end && (b[i] == 0 || b[i] == ' ')) i++;
+        while (i < end && b[i] >= '0' && b[i] <= '7') {
+            val = (val << 3) + (b[i] - '0');
+            i++;
+        }
+        return val;
+    }
+
+    private static void writeText(File f, String content) throws Exception {
+        if (f.getParentFile() != null) f.getParentFile().mkdirs();
+        try (FileOutputStream fos = new FileOutputStream(f)) {
+            fos.write(content.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static void copyFile(File src, File dst) throws Exception {
+        try (FileInputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        }
+        dst.setExecutable(src.canExecute(), false);
+    }
+
+    private static String tail(String text, int lines) {
+        String[] arr = text.split("\n");
+        int start = Math.max(0, arr.length - lines);
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i < arr.length; i++) sb.append(arr[i]).append('\n');
+        return sb.toString();
+    }
+}

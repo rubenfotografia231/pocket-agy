@@ -1,0 +1,1102 @@
+package io.github.sombra335.pocketagy;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.webkit.CookieManager;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+
+public class MainActivity extends Activity {
+
+    private static final String ANTIGRAVITY_URL = "https://antigravity.google.com";
+    private static final String PREFS_NAME = "pocket_agy_prefs";
+    private static final String KEY_DEVICE_NAME = "device_name";
+    private static final String KEY_STOP_ON_EXIT = "stop_on_exit";
+    private static final String KEY_ADB_PORT = "adb_port";
+    private static final int REQ_FILE_CHOOSER = 2001;
+    private static final int REQ_NOTIF_PERM = 2002;
+
+    private SharedPreferences prefs;
+    private LinearLayout rootLayout;
+    private LinearLayout workspaceView;
+    private ScrollView onboardingView;
+    private LinearLayout settingsView;
+    private WebView webView;
+    private TextView brandTitleText;
+    private TextView devicePillBtn;
+    private Button reloadHeaderBtn;
+    private Button settingsHeaderBtn;
+    private LinearLayout onboardingContainer;
+    private LinearLayout settingsContent;
+
+    // Onboarding widgets
+    private ProgressBar setupProgress;
+    private TextView setupStatusText;
+    private Button installEngineBtn;
+    private Button cliLoginBtn;
+    private TextView loginStatusText;
+    private LinearLayout authCodeRow;
+    private EditText authCodeInput;
+    private Button submitAuthBtn;
+    private Button finishSetupBtn;
+
+    // Settings widgets
+    private TextView settingsAgentStatus;
+    private Button settingsAgentToggleBtn;
+    private EditText settingsNameInput;
+    private Switch settingsStopSwitch;
+    private TextView settingsAdbBadge;
+    private TextView settingsNsdHint;
+    private EditText settingsPairPort;
+    private EditText settingsPairCode;
+    private EditText settingsConnPort;
+    private TextView settingsAdbOutput;
+
+    private AdbDiscoveryHelper adbDiscovery;
+    private Process loginProcess;
+    private BufferedWriter loginStdin;
+    private ValueCallback<Uri[]> fileCallback;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            boolean isRunning = intent.getBooleanExtra(DaemonService.EXTRA_RUNNING, false);
+            updateDaemonUi(isRunning);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+
+        if (!prefs.contains(KEY_DEVICE_NAME)) {
+            prefs.edit().putString(KEY_DEVICE_NAME, EngineManager.getDefaultDeviceName(this)).apply();
+        }
+
+        requestNotificationPermissionIfNeeded();
+
+        rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
+        rootLayout.setBackgroundColor(Color.parseColor("#0B0E14"));
+        rootLayout.setFitsSystemWindows(true);
+
+        buildWorkspaceView();
+        buildOnboardingView();
+        buildSettingsView();
+
+        rootLayout.addView(workspaceView, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootLayout.addView(onboardingView, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootLayout.addView(settingsView, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setContentView(rootLayout);
+        applyResponsiveLayout();
+
+        IntentFilter filter = new IntentFilter(DaemonService.ACTION_STATUS);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(statusReceiver, filter);
+        }
+
+        refreshMode();
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF_PERM);
+            }
+        }
+    }
+
+    private void refreshMode() {
+        boolean ready = EngineManager.isEngineInstalled(this) && EngineManager.isLoggedIn(this);
+        settingsView.setVisibility(View.GONE);
+        stopAdbDiscovery();
+        if (ready) {
+            onboardingView.setVisibility(View.GONE);
+            workspaceView.setVisibility(View.VISIBLE);
+            updateDaemonUi(DaemonService.isRunning());
+            startDaemonService();
+            if (webView.getUrl() == null) {
+                webView.loadUrl(ANTIGRAVITY_URL);
+                handler.postDelayed(() -> {
+                    if (webView != null && DaemonService.isRunning()) {
+                        webView.reload();
+                    }
+                }, 2800);
+            }
+        } else {
+            workspaceView.setVisibility(View.GONE);
+            onboardingView.setVisibility(View.VISIBLE);
+            refreshOnboardingState();
+        }
+    }
+
+    private void buildWorkspaceView() {
+        workspaceView = new LinearLayout(this);
+        workspaceView.setOrientation(LinearLayout.VERTICAL);
+
+        // Clean Google/Antigravity Header Bar
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(Color.parseColor("#11161F"));
+        bar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+
+        brandTitleText = new TextView(this);
+        brandTitleText.setText("Pocket AGY");
+        brandTitleText.setTextColor(Color.parseColor("#F8FAFC"));
+        brandTitleText.setTextSize(16f);
+        brandTitleText.setTypeface(null, Typeface.BOLD);
+        bar.addView(brandTitleText);
+
+        devicePillBtn = new TextView(this);
+        devicePillBtn.setText("● " + getDeviceName());
+        devicePillBtn.setTextColor(Color.parseColor("#FBBF24"));
+        devicePillBtn.setTextSize(12f);
+        devicePillBtn.setTypeface(null, Typeface.BOLD);
+        devicePillBtn.setSingleLine(true);
+        devicePillBtn.setEllipsize(TextUtils.TruncateAt.END);
+        devicePillBtn.setGravity(Gravity.CENTER_VERTICAL);
+        devicePillBtn.setMinHeight(dp(36));
+        devicePillBtn.setBackground(pillDrawable("#172030", "#2A3A52", 18));
+        devicePillBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
+        devicePillBtn.setOnClickListener(v -> {
+            if (DaemonService.isRunning()) stopDaemonService();
+            else startDaemonService();
+        });
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillLp.leftMargin = dp(12);
+        bar.addView(devicePillBtn, pillLp);
+
+        View spacer = new View(this);
+        bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        reloadHeaderBtn = makeHeaderBtn("↻");
+        reloadHeaderBtn.setTextSize(15f);
+        reloadHeaderBtn.setOnClickListener(v -> webView.reload());
+        bar.addView(reloadHeaderBtn);
+
+        settingsHeaderBtn = makeHeaderBtn("⚙ Settings");
+        settingsHeaderBtn.setOnClickListener(v -> openSettingsView());
+        bar.addView(settingsHeaderBtn);
+
+        workspaceView.addView(bar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.parseColor("#1E293B"));
+        workspaceView.addView(divider, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        webView = new WebView(this);
+        configureWebView(webView);
+        workspaceView.addView(webView, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
+
+    private void buildOnboardingView() {
+        onboardingView = new ScrollView(this);
+        onboardingView.setFillViewport(true);
+        onboardingView.setBackgroundColor(Color.parseColor("#0B0E14"));
+
+        onboardingContainer = new LinearLayout(this);
+        onboardingContainer.setOrientation(LinearLayout.VERTICAL);
+        onboardingContainer.setPadding(dp(16), dp(24), dp(16), dp(28));
+        onboardingContainer.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout container = onboardingContainer;
+
+        TextView title = new TextView(this);
+        title.setText("Welcome to Pocket AGY");
+        title.setTextColor(Color.parseColor("#F8FAFC"));
+        title.setTextSize(24f);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        container.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Unofficial local ARM64 host & workspace for " + getDeviceName());
+        subtitle.setTextColor(Color.parseColor("#94A3B8"));
+        subtitle.setTextSize(14f);
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setPadding(0, dp(6), 0, dp(20));
+        container.addView(subtitle);
+
+        // Card 1: Engine Installation
+        LinearLayout card1 = makeCard();
+        card1.addView(makeCardTitle("1. Local Agent Engine"));
+        card1.addView(makeCardDesc("Installs a lightweight Ubuntu ARM64 environment, ADB, and Antigravity CLI inside the app. No Termux or PC required."));
+
+        setupProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        setupProgress.setMax(100);
+        setupProgress.setProgress(0);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
+        pLp.topMargin = dp(12);
+        card1.addView(setupProgress, pLp);
+
+        setupStatusText = new TextView(this);
+        setupStatusText.setText("Ready to install (~35 MB)");
+        setupStatusText.setTextColor(Color.parseColor("#8AB4F8"));
+        setupStatusText.setTextSize(12f);
+        setupStatusText.setPadding(0, dp(6), 0, dp(10));
+        card1.addView(setupStatusText);
+
+        installEngineBtn = makePrimaryBtn("Install Engine");
+        installEngineBtn.setOnClickListener(v -> runEngineInstall());
+        card1.addView(installEngineBtn);
+        container.addView(card1);
+
+        // Card 2: Google Account Sign-In
+        LinearLayout card2 = makeCard();
+        card2.addView(makeCardTitle("2. Sign in with Google"));
+        card2.addView(makeCardDesc("Opens Google Sign-In using your phone's browser so you can pick your existing Google account in one tap, then paste the code below."));
+
+        cliLoginBtn = makePrimaryBtn("Sign in with Google");
+        cliLoginBtn.setOnClickListener(v -> startCliLogin());
+        card2.addView(cliLoginBtn);
+
+        loginStatusText = new TextView(this);
+        loginStatusText.setTextColor(Color.parseColor("#8AB4F8"));
+        loginStatusText.setTextSize(12f);
+        loginStatusText.setPadding(0, dp(8), 0, 0);
+        loginStatusText.setVisibility(View.GONE);
+        card2.addView(loginStatusText);
+
+        authCodeRow = new LinearLayout(this);
+        authCodeRow.setOrientation(LinearLayout.VERTICAL);
+        authCodeRow.setVisibility(View.GONE);
+        authCodeInput = makeInput("Paste authorization code or callback URL");
+        authCodeRow.addView(authCodeInput);
+        submitAuthBtn = makePrimaryBtn("Verify Login");
+        submitAuthBtn.setOnClickListener(v -> submitAuthCode());
+        authCodeRow.addView(submitAuthBtn);
+        card2.addView(authCodeRow);
+        container.addView(card2);
+
+        // Card 3: Wireless ADB Tutorial (Optional)
+        LinearLayout card3 = makeCard();
+        card3.addView(makeCardTitle("3. Phone Control (Wireless ADB) — Optional"));
+        card3.addView(makeCardDesc(
+            "Let Antigravity run commands directly on your phone without a PC:\n" +
+            "• Tap 'Open Developer Options' below.\n" +
+            "• Enable 'Wireless debugging' and tap 'Pair device with pairing code'.\n" +
+            "• Enter the pairing details in Settings anytime."
+        ));
+        Button devBtn = makeSecondaryBtn("Open Developer Options");
+        devBtn.setOnClickListener(v -> openDeveloperOptions());
+        card3.addView(devBtn);
+        container.addView(card3);
+
+        finishSetupBtn = makePrimaryBtn("Launch Workspace");
+        finishSetupBtn.setOnClickListener(v -> refreshMode());
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        fLp.topMargin = dp(16);
+        container.addView(finishSetupBtn, fLp);
+
+        onboardingView.addView(container, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
+    }
+
+    private void buildSettingsView() {
+        settingsView = new LinearLayout(this);
+        settingsView.setOrientation(LinearLayout.VERTICAL);
+        settingsView.setBackgroundColor(Color.parseColor("#0B0E14"));
+        settingsView.setVisibility(View.GONE);
+
+        // Top Bar with Back button
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setBackgroundColor(Color.parseColor("#11161F"));
+        topBar.setPadding(dp(14), dp(10), dp(14), dp(10));
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+
+        Button backBtn = makeHeaderBtn("← Back");
+        LinearLayout.LayoutParams backLp = (LinearLayout.LayoutParams) backBtn.getLayoutParams();
+        backLp.leftMargin = 0;
+        backBtn.setOnClickListener(v -> closeSettingsView());
+        topBar.addView(backBtn);
+
+        TextView title = new TextView(this);
+        title.setText("Settings");
+        title.setTextColor(Color.parseColor("#F8FAFC"));
+        title.setTextSize(17f);
+        title.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tLp.leftMargin = dp(14);
+        topBar.addView(title, tLp);
+
+        settingsView.addView(topBar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.parseColor("#1E293B"));
+        settingsView.addView(divider, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        settingsContent = new LinearLayout(this);
+        settingsContent.setOrientation(LinearLayout.VERTICAL);
+        settingsContent.setPadding(dp(16), dp(16), dp(16), dp(28));
+        LinearLayout content = settingsContent;
+
+        // Card 1: Device & Agent
+        LinearLayout cardAgent = makeCard();
+        cardAgent.addView(makeCardTitle("Device & Agent"));
+
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setPadding(0, dp(4), 0, dp(10));
+        settingsAgentStatus = new TextView(this);
+        settingsAgentStatus.setTextSize(13f);
+        settingsAgentStatus.setTypeface(null, Typeface.BOLD);
+        statusRow.addView(settingsAgentStatus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        settingsAgentToggleBtn = makeHeaderBtn("Stop");
+        settingsAgentToggleBtn.setOnClickListener(v -> {
+            if (DaemonService.isRunning()) stopDaemonService();
+            else startDaemonService();
+            handler.postDelayed(this::refreshSettingsStatus, 400);
+        });
+        statusRow.addView(settingsAgentToggleBtn);
+        cardAgent.addView(statusRow);
+
+        cardAgent.addView(makeFieldLabel("Device Name (shown in Antigravity workspace)"));
+        settingsNameInput = makeInput("Device Name");
+        cardAgent.addView(settingsNameInput);
+
+        settingsStopSwitch = new Switch(this);
+        settingsStopSwitch.setText("Stop agent when closing app (PC mode)");
+        settingsStopSwitch.setTextColor(Color.parseColor("#CBD5E1"));
+        settingsStopSwitch.setTextSize(13f);
+        settingsStopSwitch.setPadding(0, dp(14), 0, dp(10));
+        cardAgent.addView(settingsStopSwitch);
+
+        Button saveDeviceBtn = makePrimaryBtn("Save & Restart Agent");
+        saveDeviceBtn.setOnClickListener(v -> {
+            String newName = settingsNameInput.getText().toString().trim();
+            if (newName.isEmpty()) newName = EngineManager.getDefaultDeviceName(this);
+            prefs.edit()
+                .putString(KEY_DEVICE_NAME, newName)
+                .putBoolean(KEY_STOP_ON_EXIT, settingsStopSwitch.isChecked())
+                .putString(KEY_ADB_PORT, settingsConnPort.getText().toString().trim())
+                .apply();
+            updateDaemonUi(DaemonService.isRunning());
+            stopDaemonService();
+            handler.postDelayed(() -> {
+                startDaemonService();
+                refreshSettingsStatus();
+            }, 600);
+            Toast.makeText(this, "Saved! Restarting as " + newName, Toast.LENGTH_SHORT).show();
+        });
+        cardAgent.addView(saveDeviceBtn);
+        content.addView(cardAgent);
+
+        // Card 2: Phone Control (Wireless ADB)
+        LinearLayout cardAdb = makeCard();
+        LinearLayout adbHeaderRow = new LinearLayout(this);
+        adbHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        adbHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView adbTitle = makeCardTitle("Phone Control (Wireless ADB)");
+        adbHeaderRow.addView(adbTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button reconnectBtn = makeHeaderBtn("Reconnect");
+        reconnectBtn.setOnClickListener(v -> runAdbPairOrConnect(true));
+        adbHeaderRow.addView(reconnectBtn);
+        cardAdb.addView(adbHeaderRow);
+
+        settingsAdbBadge = new TextView(this);
+        settingsAdbBadge.setText("Checking self-ADB...");
+        settingsAdbBadge.setTextColor(Color.parseColor("#94A3B8"));
+        settingsAdbBadge.setTextSize(12f);
+        settingsAdbBadge.setPadding(0, dp(2), 0, dp(8));
+        cardAdb.addView(settingsAdbBadge);
+
+        cardAdb.addView(makeCardDesc(
+            "1. Tap 'Open Developer Options' (use Split Screen or DeX side-by-side).\n" +
+            "2. Enable 'Wireless debugging' → tap 'Pair device with pairing code'.\n" +
+            "3. Ports auto-detect when active — enter the 6-digit code and tap Pair & Connect."
+        ));
+
+        Button openDevBtn = makeSecondaryBtn("Open Developer Options");
+        openDevBtn.setOnClickListener(v -> openDeveloperOptions());
+        cardAdb.addView(openDevBtn);
+
+        settingsNsdHint = new TextView(this);
+        settingsNsdHint.setText("Listening for Wireless Debugging ports on local network...");
+        settingsNsdHint.setTextColor(Color.parseColor("#8AB4F8"));
+        settingsNsdHint.setTextSize(12f);
+        settingsNsdHint.setPadding(0, dp(10), 0, dp(2));
+        cardAdb.addView(settingsNsdHint);
+
+        cardAdb.addView(makeFieldLabel("Pairing Port (leave blank if already paired)"));
+        settingsPairPort = makeInput("e.g. 39231");
+        settingsPairPort.setInputType(InputType.TYPE_CLASS_NUMBER);
+        cardAdb.addView(settingsPairPort);
+
+        cardAdb.addView(makeFieldLabel("6-Digit Pairing Code"));
+        settingsPairCode = makeInput("e.g. 940381");
+        settingsPairCode.setInputType(InputType.TYPE_CLASS_NUMBER);
+        cardAdb.addView(settingsPairCode);
+
+        cardAdb.addView(makeFieldLabel("Connection Port (5555 if tcpip enabled, or Wireless port)"));
+        settingsConnPort = makeInput("e.g. 5555");
+        settingsConnPort.setInputType(InputType.TYPE_CLASS_NUMBER);
+        cardAdb.addView(settingsConnPort);
+
+        Button pairConnectBtn = makePrimaryBtn("Pair & Connect Phone Control");
+        pairConnectBtn.setOnClickListener(v -> runAdbPairOrConnect(false));
+        cardAdb.addView(pairConnectBtn);
+
+        settingsAdbOutput = new TextView(this);
+        settingsAdbOutput.setTextColor(Color.parseColor("#94A3B8"));
+        settingsAdbOutput.setTextSize(12f);
+        settingsAdbOutput.setBackground(pillDrawable("#0B0E14", "#1E293B"));
+        settingsAdbOutput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        settingsAdbOutput.setVisibility(View.GONE);
+        LinearLayout.LayoutParams outLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        outLp.topMargin = dp(10);
+        cardAdb.addView(settingsAdbOutput, outLp);
+
+        content.addView(cardAdb);
+
+        // Card 3: Account & Troubleshooting
+        LinearLayout cardMore = makeCard();
+        cardMore.addView(makeCardTitle("Account & Troubleshooting"));
+
+        Button browserBtn = makeSecondaryBtn("Open in Browser (Use Phone Google Account)");
+        browserBtn.setOnClickListener(v -> openInCustomTab(ANTIGRAVITY_URL));
+        cardMore.addView(browserBtn);
+
+        Button logsBtn = makeSecondaryBtn("View Agent Logs");
+        logsBtn.setOnClickListener(v -> showLogsDialog());
+        cardMore.addView(logsBtn);
+
+        Button setupBtn = makeSecondaryBtn("Open Setup Wizard (Switch Account / Reinstall)");
+        setupBtn.setOnClickListener(v -> {
+            closeSettingsView();
+            workspaceView.setVisibility(View.GONE);
+            onboardingView.setVisibility(View.VISIBLE);
+            refreshOnboardingState();
+        });
+        cardMore.addView(setupBtn);
+
+        content.addView(cardMore);
+        scroll.addView(content, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
+        settingsView.addView(scroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
+
+    private void openSettingsView() {
+        settingsNameInput.setText(getDeviceName());
+        settingsStopSwitch.setChecked(prefs.getBoolean(KEY_STOP_ON_EXIT, true));
+        String savedPort = prefs.getString(KEY_ADB_PORT, "5555").replaceAll("[^0-9]", "");
+        if (savedPort.isEmpty() || savedPort.length() > 5) {
+            savedPort = "5555";
+            prefs.edit().putString(KEY_ADB_PORT, "5555").apply();
+        }
+        settingsConnPort.setText(savedPort);
+        refreshSettingsStatus();
+        checkAdbStatusAsync();
+        startAdbDiscovery();
+
+        workspaceView.setVisibility(View.GONE);
+        settingsView.setVisibility(View.VISIBLE);
+    }
+
+    private void closeSettingsView() {
+        stopAdbDiscovery();
+        settingsView.setVisibility(View.GONE);
+        workspaceView.setVisibility(View.VISIBLE);
+    }
+
+    private void refreshSettingsStatus() {
+        boolean on = DaemonService.isRunning();
+        settingsAgentStatus.setText(on ? "Agent: ● Online (" + getDeviceName() + ")" : "Agent: ● Offline");
+        settingsAgentStatus.setTextColor(Color.parseColor(on ? "#34D399" : "#94A3B8"));
+        settingsAgentToggleBtn.setText(on ? "Stop" : "Start");
+    }
+
+    private void checkAdbStatusAsync() {
+        settingsAdbBadge.setText("Checking self-ADB...");
+        settingsAdbBadge.setTextColor(Color.parseColor("#94A3B8"));
+        new Thread(() -> {
+            try {
+                String res = EngineManager.getAdbDevices(this);
+                boolean connected = res.contains("127.0.0.1:") && res.contains("\tdevice");
+                handler.post(() -> {
+                    if (connected) {
+                        settingsAdbBadge.setText("Self-ADB: ● Connected (phone control active)");
+                        settingsAdbBadge.setTextColor(Color.parseColor("#34D399"));
+                    } else {
+                        settingsAdbBadge.setText("Self-ADB: ● Not connected yet");
+                        settingsAdbBadge.setTextColor(Color.parseColor("#FBBF24"));
+                    }
+                });
+            } catch (Exception e) {
+                handler.post(() -> {
+                    settingsAdbBadge.setText("Self-ADB check error: " + e.getMessage());
+                    settingsAdbBadge.setTextColor(Color.parseColor("#F87171"));
+                });
+            }
+        }).start();
+    }
+
+    private void runAdbPairOrConnect(boolean reconnectOnly) {
+        String pp = reconnectOnly ? "" : settingsPairPort.getText().toString().trim();
+        String pc = reconnectOnly ? "" : settingsPairCode.getText().toString().trim();
+        String cp = settingsConnPort.getText().toString().replaceAll("[^0-9]", "");
+        if (cp.isEmpty() || cp.length() > 5) cp = "5555";
+        prefs.edit().putString(KEY_ADB_PORT, cp).apply();
+
+        final String connPortFinal = cp;
+        settingsAdbOutput.setVisibility(View.VISIBLE);
+        settingsAdbOutput.setTextColor(Color.parseColor("#8AB4F8"));
+        settingsAdbOutput.setText("Connecting self-ADB...");
+
+        new Thread(() -> {
+            try {
+                String out = EngineManager.pairAndConnectAdb(this, pp, pc, connPortFinal).trim();
+                boolean ok = (out.contains("connected to") || out.contains("already connected") || out.contains("Successfully paired"))
+                    && !out.contains("Failed") && !out.contains("cannot connect");
+                handler.post(() -> {
+                    settingsAdbOutput.setTextColor(Color.parseColor(ok ? "#34D399" : "#F87171"));
+                    settingsAdbOutput.setText(out.isEmpty() ? "No output" : out);
+                    checkAdbStatusAsync();
+                });
+            } catch (Exception e) {
+                handler.post(() -> {
+                    settingsAdbOutput.setTextColor(Color.parseColor("#F87171"));
+                    settingsAdbOutput.setText("Error: " + e.getMessage());
+                });
+            }
+        }).start();
+    }
+
+    private void startAdbDiscovery() {
+        if (adbDiscovery != null) return;
+        adbDiscovery = new AdbDiscoveryHelper(this, new AdbDiscoveryHelper.Listener() {
+            @Override
+            public void onPairingPortFound(int port) {
+                if (settingsPairPort.getText().toString().trim().isEmpty()) {
+                    settingsPairPort.setText(String.valueOf(port));
+                }
+                settingsNsdHint.setText("Detected Wireless Debugging pairing port: " + port);
+                settingsNsdHint.setTextColor(Color.parseColor("#34D399"));
+            }
+
+            @Override
+            public void onConnectPortFound(int port) {
+                String current = settingsConnPort.getText().toString().trim();
+                if (current.isEmpty() || "5555".equals(current)) {
+                    settingsConnPort.setText(String.valueOf(port));
+                }
+                settingsNsdHint.setText("Detected Wireless Debugging connection port: " + port);
+                settingsNsdHint.setTextColor(Color.parseColor("#34D399"));
+            }
+        });
+        adbDiscovery.start();
+    }
+
+    private void stopAdbDiscovery() {
+        if (adbDiscovery != null) {
+            adbDiscovery.stop();
+            adbDiscovery = null;
+        }
+    }
+
+    private void refreshOnboardingState() {
+        boolean installed = EngineManager.isEngineInstalled(this);
+        boolean loggedIn = EngineManager.isLoggedIn(this);
+        if (installed) {
+            setupProgress.setProgress(100);
+            setupStatusText.setText("Engine installed ✓");
+            setupStatusText.setTextColor(Color.parseColor("#34D399"));
+            installEngineBtn.setText("Reinstall Engine");
+        }
+        cliLoginBtn.setEnabled(installed);
+        if (loggedIn) {
+            cliLoginBtn.setText("Signed in ✓ (Switch Account)");
+        }
+        finishSetupBtn.setEnabled(installed && loggedIn);
+        finishSetupBtn.setAlpha(installed && loggedIn ? 1.0f : 0.45f);
+    }
+
+    private void runEngineInstall() {
+        installEngineBtn.setEnabled(false);
+        new Thread(() -> {
+            try {
+                EngineManager.installEngine(this, (pct, msg) -> handler.post(() -> {
+                    setupProgress.setProgress(pct);
+                    setupStatusText.setText(msg);
+                }));
+                handler.post(() -> {
+                    installEngineBtn.setEnabled(true);
+                    refreshOnboardingState();
+                    Toast.makeText(this, "Engine installed!", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                handler.post(() -> {
+                    installEngineBtn.setEnabled(true);
+                    setupStatusText.setText("Error: " + e.getMessage());
+                    setupStatusText.setTextColor(Color.parseColor("#F87171"));
+                });
+            }
+        }).start();
+    }
+
+    private void startCliLogin() {
+        cliLoginBtn.setEnabled(false);
+        authCodeRow.setVisibility(View.VISIBLE);
+        loginStatusText.setVisibility(View.VISIBLE);
+        loginStatusText.setTextColor(Color.parseColor("#8AB4F8"));
+        loginStatusText.setText("Starting Google sign-in...");
+        new Thread(() -> {
+            try {
+                if (loginProcess != null) loginProcess.destroyForcibly();
+                loginProcess = EngineManager.createProotProcess(this, "agy login").start();
+                loginStdin = new BufferedWriter(new OutputStreamWriter(loginProcess.getOutputStream()));
+                BufferedReader br = new BufferedReader(new InputStreamReader(loginProcess.getInputStream()));
+                String line;
+                boolean opened = false;
+                while ((line = br.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (!opened && trimmed.startsWith("https://accounts.google.com/")) {
+                        opened = true;
+                        handler.post(() -> {
+                            loginStatusText.setTextColor(Color.parseColor("#8AB4F8"));
+                            loginStatusText.setText("Opening Google Sign-In in browser... Paste the code below.");
+                            openInCustomTab(trimmed);
+                        });
+                    }
+                    if (trimmed.contains("Error:") || trimmed.contains("failed")) {
+                        final String errLine = trimmed;
+                        handler.post(() -> {
+                            loginStatusText.setTextColor(Color.parseColor("#F87171"));
+                            loginStatusText.setText(errLine);
+                        });
+                    }
+                    if (trimmed.contains("Signed in as")) {
+                        final String okLine = trimmed;
+                        handler.post(() -> {
+                            cliLoginBtn.setEnabled(true);
+                            authCodeRow.setVisibility(View.GONE);
+                            loginStatusText.setTextColor(Color.parseColor("#34D399"));
+                            loginStatusText.setText(okLine);
+                            refreshOnboardingState();
+                            refreshMode();
+                        });
+                    }
+                }
+                handler.post(() -> cliLoginBtn.setEnabled(true));
+            } catch (Exception e) {
+                handler.post(() -> {
+                    cliLoginBtn.setEnabled(true);
+                    loginStatusText.setTextColor(Color.parseColor("#F87171"));
+                    loginStatusText.setText("Login error: " + e.getMessage());
+                    Toast.makeText(this, "Login error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
+    }
+
+    private void submitAuthCode() {
+        String code = authCodeInput.getText().toString().trim();
+        if (code.isEmpty() || loginStdin == null) return;
+        loginStatusText.setVisibility(View.VISIBLE);
+        loginStatusText.setTextColor(Color.parseColor("#8AB4F8"));
+        loginStatusText.setText("Verifying...");
+        new Thread(() -> {
+            try {
+                loginStdin.write(code + "\n");
+                loginStdin.flush();
+            } catch (Exception e) {
+                handler.post(() -> {
+                    loginStatusText.setTextColor(Color.parseColor("#F87171"));
+                    loginStatusText.setText("Error: " + e.getMessage());
+                    Toast.makeText(this, "Error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                });
+            }
+        }).start();
+    }
+
+    private void showLogsDialog() {
+        StringBuilder sb = new StringBuilder();
+        File f = EngineManager.getLogFile(this);
+        if (f.exists()) {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            } catch (Exception e) {
+                sb.append("Error reading log: ").append(e.getMessage());
+            }
+        } else {
+            sb.append("No daemon logs yet.");
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("Agent Logs")
+            .setMessage(sb.length() > 4000 ? sb.substring(sb.length() - 4000) : sb.toString())
+            .setPositiveButton("OK", null)
+            .show();
+    }
+
+    private void startDaemonService() {
+        Intent i = new Intent(this, DaemonService.class);
+        i.setAction(DaemonService.ACTION_START);
+        i.putExtra(DaemonService.EXTRA_DEVICE_NAME, getDeviceName());
+        i.putExtra(DaemonService.EXTRA_ADB_PORT, prefs.getString(KEY_ADB_PORT, "5555"));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(i);
+        } else {
+            startService(i);
+        }
+    }
+
+    private void stopDaemonService() {
+        Intent i = new Intent(this, DaemonService.class);
+        i.setAction(DaemonService.ACTION_STOP);
+        startService(i);
+    }
+
+    private void updateDaemonUi(boolean isRunning) {
+        if (devicePillBtn != null) {
+            devicePillBtn.setText("● " + getDeviceName());
+            devicePillBtn.setTextColor(Color.parseColor(isRunning ? "#34D399" : "#94A3B8"));
+        }
+        if (settingsView != null && settingsView.getVisibility() == View.VISIBLE) {
+            refreshSettingsStatus();
+        }
+    }
+
+    private void openInCustomTab(String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            Bundle extras = new Bundle();
+            extras.putBinder("android.support.customtabs.extra.SESSION", null);
+            i.putExtras(extras);
+            i.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#11161F"));
+            startActivity(i);
+        } catch (Exception e) {
+            Toast.makeText(this, "No browser available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openDeveloperOptions() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+        } catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+        }
+    }
+
+    private void configureWebView(WebView wv) {
+        WebSettings s = wv.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setAllowFileAccess(true);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(wv, true);
+
+        wv.setBackgroundColor(Color.parseColor("#0B0E14"));
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String host = request.getUrl().getHost();
+                if (host != null && (host.endsWith("google.com") || host.endsWith("googleapis.com")
+                        || host.endsWith("gstatic.com") || host.endsWith("googleusercontent.com"))) {
+                    return false;
+                }
+                openInCustomTab(request.getUrl().toString());
+                return true;
+            }
+        });
+
+        wv.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView w, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = cb;
+                try {
+                    startActivityForResult(params.createIntent(), REQ_FILE_CHOOSER);
+                } catch (Exception e) {
+                    fileCallback = null;
+                    return false;
+                }
+                return true;
+            }
+        });
+    }
+
+    private String getDeviceName() {
+        return prefs.getString(KEY_DEVICE_NAME, EngineManager.getDefaultDeviceName(this));
+    }
+
+    private LinearLayout makeCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(pillDrawable("#131822", "#1E293B"));
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(14);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private TextView makeCardTitle(String t) {
+        TextView tv = new TextView(this);
+        tv.setText(t);
+        tv.setTextColor(Color.parseColor("#F1F5F9"));
+        tv.setTextSize(16f);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setPadding(0, dp(2), 0, dp(4));
+        return tv;
+    }
+
+    private TextView makeCardDesc(String t) {
+        TextView tv = new TextView(this);
+        tv.setText(t);
+        tv.setTextColor(Color.parseColor("#94A3B8"));
+        tv.setTextSize(13f);
+        tv.setPadding(0, 0, 0, dp(10));
+        return tv;
+    }
+
+    private TextView makeFieldLabel(String t) {
+        TextView tv = new TextView(this);
+        tv.setText(t);
+        tv.setTextColor(Color.parseColor("#CBD5E1"));
+        tv.setTextSize(12f);
+        tv.setPadding(0, dp(10), 0, dp(2));
+        return tv;
+    }
+
+    private Button makePrimaryBtn(String t) {
+        Button b = new Button(this);
+        b.setText(t);
+        b.setAllCaps(false);
+        b.setTextColor(Color.parseColor("#0B0E14"));
+        b.setTypeface(null, Typeface.BOLD);
+        b.setBackground(pillDrawable("#8AB4F8", "#8AB4F8", 14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        lp.topMargin = dp(10);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button makeSecondaryBtn(String t) {
+        Button b = new Button(this);
+        b.setText(t);
+        b.setAllCaps(false);
+        b.setTextColor(Color.parseColor("#E2E8F0"));
+        b.setBackground(pillDrawable("#1E293B", "#334155", 14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        lp.topMargin = dp(8);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button makeHeaderBtn(String t) {
+        Button b = new Button(this);
+        b.setText(t);
+        b.setAllCaps(false);
+        b.setTextSize(12f);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setTextColor(Color.parseColor("#E2E8F0"));
+        b.setBackground(pillDrawable("#1E293B", "#334155", 18));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        lp.leftMargin = dp(8);
+        b.setLayoutParams(lp);
+        b.setPadding(dp(12), 0, dp(12), 0);
+        return b;
+    }
+
+    private EditText makeInput(String hint) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setHintTextColor(Color.parseColor("#64748B"));
+        et.setTextColor(Color.parseColor("#F1F5F9"));
+        et.setTextSize(13f);
+        et.setSingleLine(true);
+        et.setBackground(pillDrawable("#0B0E14", "#334155", 12));
+        et.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(4);
+        et.setLayoutParams(lp);
+        return et;
+    }
+
+    private GradientDrawable pillDrawable(String fillHex, String strokeHex) {
+        return pillDrawable(fillHex, strokeHex, 14);
+    }
+
+    private GradientDrawable pillDrawable(String fillHex, String strokeHex, int radiusDp) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.parseColor(fillHex));
+        gd.setStroke(dp(1), Color.parseColor(strokeHex));
+        gd.setCornerRadius(dp(radiusDp));
+        return gd;
+    }
+
+    private void applyResponsiveLayout() {
+        boolean compact = getResources().getConfiguration().screenWidthDp < 540;
+        if (brandTitleText != null) {
+            brandTitleText.setVisibility(compact ? View.GONE : View.VISIBLE);
+        }
+        if (devicePillBtn != null) {
+            devicePillBtn.setMaxWidth(dp(compact ? 210 : 280));
+            LinearLayout.LayoutParams pillLp = (LinearLayout.LayoutParams) devicePillBtn.getLayoutParams();
+            pillLp.leftMargin = compact ? 0 : dp(12);
+            devicePillBtn.setLayoutParams(pillLp);
+        }
+        if (reloadHeaderBtn != null) {
+            LinearLayout.LayoutParams rLp = (LinearLayout.LayoutParams) reloadHeaderBtn.getLayoutParams();
+            rLp.width = dp(38);
+            rLp.height = dp(compact ? 36 : 34);
+            reloadHeaderBtn.setPadding(0, 0, 0, 0);
+            reloadHeaderBtn.setLayoutParams(rLp);
+        }
+        if (settingsHeaderBtn != null) {
+            LinearLayout.LayoutParams sLp = (LinearLayout.LayoutParams) settingsHeaderBtn.getLayoutParams();
+            if (compact) {
+                settingsHeaderBtn.setText("⚙");
+                settingsHeaderBtn.setTextSize(15f);
+                sLp.width = dp(38);
+                sLp.height = dp(36);
+                settingsHeaderBtn.setPadding(0, 0, 0, 0);
+            } else {
+                settingsHeaderBtn.setText("⚙ Settings");
+                settingsHeaderBtn.setTextSize(12f);
+                sLp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                sLp.height = dp(34);
+                settingsHeaderBtn.setPadding(dp(12), 0, dp(12), 0);
+            }
+            settingsHeaderBtn.setLayoutParams(sLp);
+        }
+
+        int hPad = compact ? dp(16) : Math.max(dp(24), (getResources().getDisplayMetrics().widthPixels * 18) / 100);
+        if (onboardingContainer != null) {
+            FrameLayout.LayoutParams ocLp = (FrameLayout.LayoutParams) onboardingContainer.getLayoutParams();
+            ocLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            ocLp.gravity = Gravity.CENTER_HORIZONTAL;
+            onboardingContainer.setLayoutParams(ocLp);
+            onboardingContainer.setPadding(hPad, dp(24), hPad, dp(28));
+        }
+        if (settingsContent != null) {
+            FrameLayout.LayoutParams scLp = (FrameLayout.LayoutParams) settingsContent.getLayoutParams();
+            scLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            scLp.gravity = Gravity.CENTER_HORIZONTAL;
+            settingsContent.setLayoutParams(scLp);
+            settingsContent.setPadding(hPad, dp(16), hPad, dp(28));
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyResponsiveLayout();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE_CHOOSER && fileCallback != null) {
+            Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            fileCallback.onReceiveValue(results);
+            fileCallback = null;
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (settingsView != null && settingsView.getVisibility() == View.VISIBLE) {
+            closeSettingsView();
+        } else if (workspaceView != null && workspaceView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
+            webView.goBack();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopAdbDiscovery();
+        try { unregisterReceiver(statusReceiver); } catch (Exception ignored) {}
+        if (isFinishing() && prefs.getBoolean(KEY_STOP_ON_EXIT, true)) {
+            stopDaemonService();
+        }
+        super.onDestroy();
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+}
