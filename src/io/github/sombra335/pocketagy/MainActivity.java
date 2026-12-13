@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
     private Button colorBlueBtn, colorGreenBtn, colorAmberBtn, colorPurpleBtn;
     private Button thickThinBtn, thickMedBtn, thickThickBtn;
     private Switch settingsOverlayPillSwitch;
+    private Switch settingsCaptureFlashSwitch;
     private Button permAutoBtn, permAskBtn, permStrictBtn;
     private Switch settingsAcceptEditsSwitch;
     private Switch settingsAutoArtifactsSwitch;
@@ -590,17 +591,36 @@ public class MainActivity extends Activity {
         });
         cardOverlay.addView(settingsOverlayPillSwitch);
 
-        Button previewOverlayBtn = makePrimaryBtn("Preview Control Frame (5s)");
-        previewOverlayBtn.setOnClickListener(v -> {
+        settingsCaptureFlashSwitch = new Switch(this);
+        settingsCaptureFlashSwitch.setText("Flash cyan frame when taking screenshots");
+        settingsCaptureFlashSwitch.setTextColor(Color.parseColor("#CBD5E1"));
+        settingsCaptureFlashSwitch.setTextSize(13f);
+        settingsCaptureFlashSwitch.setPadding(0, dp(4), 0, dp(10));
+        settingsCaptureFlashSwitch.setOnCheckedChangeListener((btn, checked) ->
+            prefs.edit().putBoolean(DaemonService.KEY_OVERLAY_CAPTURE_FLASH, checked).apply());
+        cardOverlay.addView(settingsCaptureFlashSwitch);
+
+        LinearLayout previewRow = makeChipRow();
+        Button previewOverlayBtn = makeChipBtn("Preview Frame (5s)", v -> {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Grant overlay permission first.", Toast.LENGTH_SHORT).show();
                 openOverlayPermissionSettings();
                 return;
             }
             sendOverlayAction(DaemonService.ACTION_TEST_OVERLAY);
-            Toast.makeText(this, "Showing control frame for 5 seconds...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Showing control frame on active displays...", Toast.LENGTH_SHORT).show();
         });
-        cardOverlay.addView(previewOverlayBtn);
+        Button previewCaptureBtn = makeChipBtn("Test Screenshot Frame", v -> {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Grant overlay permission first.", Toast.LENGTH_SHORT).show();
+                openOverlayPermissionSettings();
+                return;
+            }
+            sendOverlayAction(DaemonService.ACTION_TEST_CAPTURE);
+        });
+        previewRow.addView(previewOverlayBtn, chipLp(true));
+        previewRow.addView(previewCaptureBtn, chipLp(false));
+        cardOverlay.addView(previewRow);
         content.addView(cardOverlay);
 
         // Card 4: Auto-Accept & Agent Permissions
@@ -656,6 +676,19 @@ public class MainActivity extends Activity {
         // Card 5: Account & Troubleshooting
         LinearLayout cardMore = makeCard();
         cardMore.addView(makeCardTitle("Account & Troubleshooting"));
+
+        Button syncSkillsBtn = makeSecondaryBtn("Sync Android Skills & Phone Memory");
+        syncSkillsBtn.setOnClickListener(v -> new Thread(() -> {
+            try {
+                EngineManager.writePhoneMemory(this, getDeviceName(), prefs.getString(KEY_ADB_PORT, "5555"));
+                EngineManager.installAdbOverlayWrapper(this);
+                EngineManager.installAndroidSkills(this);
+                handler.post(() -> Toast.makeText(this, "Synced 3 Android skills & GEMINI.md!", Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                handler.post(() -> Toast.makeText(this, "Sync failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start());
+        cardMore.addView(syncSkillsBtn);
 
         Button browserBtn = makeSecondaryBtn("Open in Browser (Use Phone Google Account)");
         browserBtn.setOnClickListener(v -> openInCustomTab(ANTIGRAVITY_URL));
@@ -809,6 +842,9 @@ public class MainActivity extends Activity {
 
         if (settingsOverlayPillSwitch != null) {
             settingsOverlayPillSwitch.setChecked(prefs.getBoolean(DaemonService.KEY_OVERLAY_PILL, true));
+        }
+        if (settingsCaptureFlashSwitch != null) {
+            settingsCaptureFlashSwitch.setChecked(prefs.getBoolean(DaemonService.KEY_OVERLAY_CAPTURE_FLASH, true));
         }
 
         String perm = prefs.getString(DaemonService.KEY_TOOL_PERMISSION, "request-review");

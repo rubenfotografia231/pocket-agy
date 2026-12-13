@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -29,6 +31,7 @@ public class DaemonService extends Service {
     public static final String ACTION_STOP = "io.github.sombra335.pocketagy.STOP_DAEMON";
     public static final String ACTION_STATUS = "io.github.sombra335.pocketagy.DAEMON_STATUS";
     public static final String ACTION_TEST_OVERLAY = "io.github.sombra335.pocketagy.TEST_OVERLAY";
+    public static final String ACTION_TEST_CAPTURE = "io.github.sombra335.pocketagy.TEST_CAPTURE";
     public static final String ACTION_REFRESH_OVERLAY = "io.github.sombra335.pocketagy.REFRESH_OVERLAY";
     public static final String EXTRA_DEVICE_NAME = "device_name";
     public static final String EXTRA_ADB_PORT = "adb_port";
@@ -39,6 +42,7 @@ public class DaemonService extends Service {
     public static final String KEY_OVERLAY_COLOR = "overlay_color";
     public static final String KEY_OVERLAY_THICKNESS = "overlay_thickness";
     public static final String KEY_OVERLAY_PILL = "overlay_pill";
+    public static final String KEY_OVERLAY_CAPTURE_FLASH = "overlay_capture_flash";
     public static final String KEY_TOOL_PERMISSION = "tool_permission";
     public static final String KEY_AGENT_MODE = "agent_mode";
     public static final String KEY_ARTIFACT_POLICY = "artifact_review_policy";
@@ -56,6 +60,8 @@ public class DaemonService extends Service {
     private ControlOverlayManager overlayManager;
     private ServerSocket overlayServer;
     private Thread overlayServerThread;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
 
     public static boolean isRunning() {
         return running;
@@ -70,6 +76,32 @@ public class DaemonService extends Service {
         });
         applyOverlayStyleFromPrefs();
         startOverlayHttpServer();
+        registerNetworkAutoReconnect();
+    }
+
+    private void registerNetworkAutoReconnect() {
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager != null) {
+                networkCallback = new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(Network network) {
+                        if (!running) return;
+                        new Thread(() -> {
+                            try {
+                                String port = getPrefs().getString("adb_port", "5555").replaceAll("[^0-9]", "");
+                                if (port.isEmpty() || port.length() > 5) port = "5555";
+                                EngineManager.runProotAndCapture(
+                                    DaemonService.this,
+                                    "adb connect 127.0.0.1:" + port + " >/dev/null 2>&1 || adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true"
+                                );
+                            } catch (Exception ignored) {}
+                        }).start();
+                    }
+                };
+                connectivityManager.registerDefaultNetworkCallback(networkCallback);
+            }
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -83,6 +115,14 @@ public class DaemonService extends Service {
         if (ACTION_TEST_OVERLAY.equals(action)) {
             applyOverlayStyleFromPrefs();
             overlayManager.show("Preview active", 5000L);
+            if (!running) {
+                stopSelfAfterDelay();
+            }
+            return START_NOT_STICKY;
+        }
+        if (ACTION_TEST_CAPTURE.equals(action)) {
+            applyOverlayStyleFromPrefs();
+            overlayManager.showCaptureFlash("Capturing screen");
             if (!running) {
                 stopSelfAfterDelay();
             }
@@ -185,6 +225,13 @@ public class DaemonService extends Service {
             }
             return;
         }
+        if (path.startsWith("/overlay/capture")) {
+            if (getPrefs().getBoolean(KEY_OVERLAY_CAPTURE_FLASH, true)) {
+                applyOverlayStyleFromPrefs();
+                overlayManager.showCaptureFlash("Capturing screen");
+            }
+            return;
+        }
         if (path.startsWith("/overlay/on")) {
             String label = "Controlling phone";
             int qIdx = path.indexOf("label=");
@@ -249,6 +296,7 @@ public class DaemonService extends Service {
                 try {
                     EngineManager.writePhoneMemory(this, safeName, safePort);
                     EngineManager.installAdbOverlayWrapper(this);
+                    EngineManager.installAndroidSkills(this);
                     SharedPreferences p = getPrefs();
                     EngineManager.syncCliSettings(
                         this,
@@ -335,6 +383,10 @@ public class DaemonService extends Service {
 
     @Override
     public void onDestroy() {
+        if (connectivityManager != null && networkCallback != null) {
+            try { connectivityManager.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}
+            networkCallback = null;
+        }
         if (overlayServer != null) {
             try { overlayServer.close(); } catch (Exception ignored) {}
             overlayServer = null;

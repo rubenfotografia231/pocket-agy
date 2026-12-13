@@ -209,6 +209,7 @@ public class EngineManager {
 
         writePhoneMemory(ctx, getDefaultDeviceName(ctx), "5555");
         installAdbOverlayWrapper(ctx);
+        installAndroidSkills(ctx);
         listener.onProgress(100, "Engine ready!");
     }
 
@@ -220,13 +221,18 @@ public class EngineManager {
             "[ -x \"$REAL_ADB\" ] || REAL_ADB=$(command -v adb)\n" +
             "ARGS=\"$*\"\n" +
             "case \"$ARGS\" in\n" +
-            "  *\" shell \"*|*\" install\"*|*\" uninstall\"*|*\" push \"*|*\" pull \"*|*\" input \"*|*\" screencap\"*|*\" uiautomator\"*|*\" am \"*|*\" pm \"*)\n" +
+            "  *\"screencap\"*)\n" +
+            "    \"$REAL_ADB\" \"$@\"\n" +
+            "    RC=$?\n" +
+            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/capture?label=Capturing%20screen\" >/dev/null 2>&1 &\n" +
+            "    exit $RC\n" +
+            "    ;;\n" +
+            "  *\" shell \"*|*\" install\"*|*\" uninstall\"*|*\" push \"*|*\" pull \"*|*\" input \"*|*\" uiautomator\"*|*\" am \"*|*\" pm \"*)\n" +
             "    LABEL=\"Running ADB\"\n" +
             "    case \"$ARGS\" in\n" +
             "      *\"input tap\"*) LABEL=\"Tapping screen\" ;;\n" +
             "      *\"input swipe\"*) LABEL=\"Swiping screen\" ;;\n" +
             "      *\"input text\"*|*\"input keyevent\"*) LABEL=\"Typing input\" ;;\n" +
-            "      *\"screencap\"*) LABEL=\"Reading screen\" ;;\n" +
             "      *\"uiautomator\"*) LABEL=\"Inspecting UI\" ;;\n" +
             "      *\"am start\"*|*\"monkey\"*) LABEL=\"Opening app\" ;;\n" +
             "      *\"install\"*) LABEL=\"Installing app\" ;;\n" +
@@ -239,6 +245,79 @@ public class EngineManager {
             "exec \"$REAL_ADB\" \"$@\"\n";
         writeText(wrapper, script);
         wrapper.setExecutable(true, false);
+    }
+
+    public static void installAndroidSkills(Context ctx) throws Exception {
+        File skillsRoot = new File(getRootfsDir(ctx), "root/.gemini/config/skills");
+
+        String phoneControlSkill =
+            "---\n" +
+            "name: android-phone-control\n" +
+            "description: Automate Android UI, inspect screens, tap exact UI elements, manage apps, read notifications, and route commands between Phone and Samsung DeX displays via self-ADB.\n" +
+            "---\n\n" +
+            "# Android Phone & DeX UI Control\n\n" +
+            "## 1. Exact UI Element Tapping (Never Guess Coordinates)\n" +
+            "1. Dump UI hierarchy:\n" +
+            "   `adb shell uiautomator dump /data/local/tmp/ui.xml && adb shell cat /data/local/tmp/ui.xml`\n" +
+            "2. Parse `bounds=\"[x1,y1][x2,y2]\"` for the matching `text` or `content-desc`, compute center `((x1+x2)/2, (y1+y2)/2)`, then tap:\n" +
+            "   `adb shell input tap <cx> <cy>`\n" +
+            "3. For visual verification, capture a screenshot (`adb shell screencap -p /data/local/tmp/s.png && adb pull /data/local/tmp/s.png /tmp/s.png`).\n\n" +
+            "## 2. Multi-Display / Samsung DeX Routing\n" +
+            "- Find logical display IDs (`displayId=0` phone, `displayId=7` etc. for DeX):\n" +
+            "  `adb shell dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo|app [0-9]+ x [0-9]+'`\n" +
+            "- Find physical SurfaceFlinger display IDs for `screencap -d <physId>`:\n" +
+            "  `adb shell dumpsys SurfaceFlinger --display-id`\n" +
+            "- Route input & launches to DeX: `adb shell input -d <logicalId> tap <x> <y>` and `adb shell am start --display <logicalId> -n <pkg>/<activity>`.\n\n" +
+            "## 3. Apps, Notifications & Packages\n" +
+            "- List user apps: `adb shell pm list packages --user 0`\n" +
+            "- Launch app: `adb shell monkey -p <pkg> -c android.intent.category.LAUNCHER 1`\n" +
+            "- Force-stop app: `adb shell am force-stop <pkg>`\n" +
+            "- Read active notifications: `adb shell dumpsys notification --noredact | grep -E 'pkg=|android.title=|android.text='`\n" +
+            "- Samsung One UI rule: Always use `--user 0` on `install` and `pm uninstall`.\n";
+
+        String mediaSystemSkill =
+            "---\n" +
+            "name: android-media-and-system\n" +
+            "description: Control Android media playback, volume, screen brightness, Wi-Fi/Mobile Data/Bluetooth toggles, battery/thermal status, and power/lockscreen keys.\n" +
+            "---\n\n" +
+            "# Android Media, Audio, Radios & System\n\n" +
+            "## Media Playback\n" +
+            "- Play/Pause: `adb shell input keyevent KEYCODE_MEDIA_PLAY_PAUSE`\n" +
+            "- Next / Previous: `adb shell input keyevent KEYCODE_MEDIA_NEXT` / `KEYCODE_MEDIA_PREVIOUS`\n" +
+            "- Inspect active media session: `adb shell dumpsys media_session | head -n 40`\n\n" +
+            "## Volume & Brightness\n" +
+            "- Volume Up/Down/Mute: `adb shell input keyevent KEYCODE_VOLUME_UP|KEYCODE_VOLUME_DOWN|KEYCODE_VOLUME_MUTE`\n" +
+            "- Set media volume (0-15): `adb shell cmd media_session volume --stream 3 --set 8`\n" +
+            "- Brightness (0-255): `adb shell settings put system screen_brightness 140`\n" +
+            "- Auto-brightness (0=off, 1=on): `adb shell settings put system screen_brightness_mode 1`\n\n" +
+            "## Radios & Diagnostics\n" +
+            "- Wi-Fi: `adb shell svc wifi enable|disable`\n" +
+            "- Mobile Data: `adb shell svc data enable|disable`\n" +
+            "- Bluetooth: `adb shell svc bluetooth enable|disable`\n" +
+            "- Battery & Temp: `adb shell dumpsys battery`\n" +
+            "- Wake / Sleep / Home / Back: `adb shell input keyevent KEYCODE_WAKEUP|KEYCODE_SLEEP|KEYCODE_HOME|KEYCODE_BACK`\n";
+
+        String appsFilesSkill =
+            "---\n" +
+            "name: android-apps-and-files\n" +
+            "description: Trigger useful Android intents (alarms, timers, URLs, dialer, share, camera, settings panels) and manage user files in /sdcard/Download or /sdcard/DCIM.\n" +
+            "---\n\n" +
+            "# Android Useful Activities, Intents & Files\n\n" +
+            "## Useful Android Intents (`am start`)\n" +
+            "- **Open URL in browser:** `adb shell am start -a android.intent.action.VIEW -d \"https://example.com\"`\n" +
+            "- **Set Alarm (e.g. 07:30):** `adb shell am start -a android.intent.action.SET_ALARM --ei android.intent.extra.alarm.HOUR 7 --ei android.intent.extra.alarm.MINUTES 30 --es android.intent.extra.alarm.MESSAGE \"Wake up\" --ez android.intent.extra.alarm.SKIP_UI true`\n" +
+            "- **Start Timer (e.g. 300s):** `adb shell am start -a android.intent.action.SET_TIMER --ei android.intent.extra.alarm.LENGTH 300 --ez android.intent.extra.alarm.SKIP_UI true`\n" +
+            "- **Open Dialer with number:** `adb shell am start -a android.intent.action.DIAL -d \"tel:+123456789\"`\n" +
+            "- **Open Settings panels:** `adb shell am start -a android.settings.WIFI_SETTINGS` (or `BLUETOOTH_SETTINGS`, `APPLICATION_DEVELOPMENT_SETTINGS`, `SOUND_SETTINGS`)\n" +
+            "- **Open Camera:** `adb shell am start -a android.media.action.STILL_IMAGE_CAMERA`\n\n" +
+            "## User Storage (`/sdcard`)\n" +
+            "- List downloads/photos: `adb shell ls -lh /sdcard/Download /sdcard/DCIM/Camera`\n" +
+            "- Pull file to workspace: `adb pull /sdcard/Download/file.pdf /tmp/file.pdf`\n" +
+            "- Push file to phone: `adb push /tmp/out.txt /sdcard/Download/out.txt`\n";
+
+        writeText(new File(skillsRoot, "android-phone-control/SKILL.md"), phoneControlSkill);
+        writeText(new File(skillsRoot, "android-media-and-system/SKILL.md"), mediaSystemSkill);
+        writeText(new File(skillsRoot, "android-apps-and-files/SKILL.md"), appsFilesSkill);
     }
 
     public static void syncCliSettings(
