@@ -17,10 +17,12 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.animation.LinearInterpolator;
 import android.widget.LinearLayout;
@@ -31,8 +33,15 @@ import android.widget.TextView;
  * with spinning alternating color/lighter-color perimeter segments:
  * - ACTING: Vivid primary color + lighter-shade segments spinning around the screen.
  * - THINKING: Calm amber/gold + lighter-amber segments spinning gently while thinking/idle.
- * - CAPTURE BLINK: Crisp pure-white flash when taking screenshots or reading the UI tree.
- * Includes a draggable floating Live Action + Emergency Stop pill on the controlled display.
+ * - CAPTURE BLINK: Crisp pure-white flash after taking screenshots or reading the UI tree.
+ *
+ * v2.0 Touch & DeX Fixes:
+ * - Per-display DPI scaling so Samsung DeX borders & pills are razor-sharp (never 3x oversized).
+ * - Suspend-before-capture hides overlay & pauses animators during screencap/uiautomator so
+ *   uiautomator never hangs on waitForIdle() and screenshots stay 100% unobstructed.
+ * - Touch-passthrough pause during automated ADB taps/swipes so the agent never taps its own
+ *   Stop button or gets blocked by the floating pill.
+ * - Safe corner anchor (TOP|END) + display-bounds clamping + touch-slop drag vs click handling.
  */
 public class ControlOverlayManager {
 
@@ -45,7 +54,7 @@ public class ControlOverlayManager {
         void onStopRequested();
     }
 
-    private static final int DEFAULT_ACTING_COLOR = Color.parseColor("#3B82F6");
+    private static final int DEFAULT_ACTING_COLOR = Color.parseColor("#8B5CF6");
     private static final int DEFAULT_THINKING_COLOR = Color.parseColor("#F59E0B");
     private static final int CAPTURE_BLINK_COLOR = Color.WHITE;
     private static final int CAPTURE_BLINK_GLOW = Color.WHITE;
@@ -58,6 +67,7 @@ public class ControlOverlayManager {
     private WindowManager borderWindowManager;
     private BorderFrameView borderView;
     private int attachedDisplayId = -1;
+    private float borderDensity = 1f;
 
     private WindowManager pillWindowManager;
     private LinearLayout pillView;
@@ -66,6 +76,9 @@ public class ControlOverlayManager {
     private TextView pillDotView;
     private TextView pillLabelView;
     private int pillDisplayId = -1;
+    private float pillDensity = 1f;
+    private int pillDisplayWidth = 1080;
+    private int pillDisplayHeight = 2400;
 
     private ValueAnimator pulseAnimator;
     private ValueAnimator spinAnimator;
@@ -78,6 +91,9 @@ public class ControlOverlayManager {
     private String spinDirection = "auto"; // "auto" | "cw" | "ccw"
     private boolean alwaysOnMode = false;
     private boolean showing = false;
+    private boolean suspendedForCapture = false;
+    private boolean wasShowingBeforeSuspend = false;
+    private boolean pillTouchPaused = false;
     private int targetDisplayId = Display.DEFAULT_DISPLAY;
     private OverlayState currentState = OverlayState.THINKING;
     private String currentLabel = "Thinking…";
@@ -92,12 +108,21 @@ public class ControlOverlayManager {
             hideImmediate();
         }
     };
+
     private final Runnable transitionToThinkingRunnable = () -> {
         if (showing && currentState == OverlayState.ACTING) {
             currentState = OverlayState.THINKING;
             currentLabel = "Thinking…";
             updatePillAppearance();
             invalidateBorder();
+        }
+    };
+
+    private final Runnable restorePillTouchRunnable = this::restorePillTouchImmediate;
+
+    private final Runnable resumeSafetyRunnable = () -> {
+        if (suspendedForCapture) {
+            resumeFromSuspendImmediate();
         }
     };
 
@@ -146,6 +171,8 @@ public class ControlOverlayManager {
             }
             mainHandler.removeCallbacks(autoHideRunnable);
             mainHandler.removeCallbacks(transitionToThinkingRunnable);
+            mainHandler.removeCallbacks(resumeSafetyRunnable);
+            suspendedForCapture = false;
 
             int resolvedDisplay = resolveTargetDisplayId(displayId);
             boolean displayChanged = (resolvedDisplay != attachedDisplayId);
@@ -158,6 +185,7 @@ public class ControlOverlayManager {
                 detachBorder();
                 attachBorder(resolvedDisplay);
             } else {
+                borderView.setVisibility(View.VISIBLE);
                 invalidateBorder();
             }
 
@@ -165,6 +193,8 @@ public class ControlOverlayManager {
                 if (pillView == null || pillDisplayId != resolvedDisplay) {
                     detachPill();
                     attachPill(resolvedDisplay);
+                } else {
+                    pillView.setVisibility(View.VISIBLE);
                 }
                 updatePillAppearance();
             } else if (pillView != null) {
@@ -183,14 +213,85 @@ public class ControlOverlayManager {
         });
     }
 
+    /**
+     * Temporarily hides border + pill and pauses 60fps ValueAnimators before screencap or
+     * uiautomator dump so captures are unobstructed and uiautomator never blocks on waitForIdle().
+     */
+    public void suspendForCapture(final long safetyTimeoutMs) {
+        mainHandler.post(() -> {
+            mainHandler.removeCallbacks(resumeSafetyRunnable);
+            if (!suspendedForCapture) {
+                wasShowingBeforeSuspend = showing;
+            }
+            suspendedForCapture = true;
+            stopAnimators();
+            if (borderView != null) {
+                borderView.setVisibility(View.INVISIBLE);
+            }
+            if (pillView != null) {
+                pillView.setVisibility(View.INVISIBLE);
+            }
+            long timeout = Math.max(800L, Math.min(10000L, safetyTimeoutMs));
+            mainHandler.postDelayed(resumeSafetyRunnable, timeout);
+        });
+    }
+
+    private void resumeFromSuspendImmediate() {
+        mainHandler.removeCallbacks(resumeSafetyRunnable);
+        suspendedForCapture = false;
+        if (wasShowingBeforeSuspend || alwaysOnMode) {
+            if (borderView != null) borderView.setVisibility(View.VISIBLE);
+            if (pillView != null && showPill) pillView.setVisibility(View.VISIBLE);
+            startAnimators();
+            invalidateBorder();
+        }
+    }
+
+    /**
+     * Temporarily makes the floating Stop pill touch-transparent while ADB executes an automated
+     * tap or swipe so the agent never accidentally taps its own Stop button.
+     */
+    public void pausePillTouch(final long durationMs) {
+        mainHandler.post(() -> {
+            if (pillView == null || pillLp == null || pillWindowManager == null) return;
+            mainHandler.removeCallbacks(restorePillTouchRunnable);
+            if (!pillTouchPaused) {
+                pillTouchPaused = true;
+                pillLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                pillView.setAlpha(0.45f);
+                try {
+                    pillWindowManager.updateViewLayout(pillView, pillLp);
+                } catch (Exception ignored) {}
+            }
+            long dur = Math.max(250L, Math.min(2500L, durationMs));
+            mainHandler.postDelayed(restorePillTouchRunnable, dur);
+        });
+    }
+
+    private void restorePillTouchImmediate() {
+        mainHandler.removeCallbacks(restorePillTouchRunnable);
+        if (!pillTouchPaused) return;
+        pillTouchPaused = false;
+        if (pillView != null && pillLp != null && pillWindowManager != null) {
+            pillLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            pillView.setAlpha(1.0f);
+            try {
+                pillWindowManager.updateViewLayout(pillView, pillLp);
+            } catch (Exception ignored) {}
+        }
+    }
+
     public void showCaptureFlash(final String label, final int displayId) {
         mainHandler.post(() -> {
             if (!Settings.canDrawOverlays(ctx)) {
                 return;
             }
-            final boolean wasShowing = showing;
+            mainHandler.removeCallbacks(resumeSafetyRunnable);
+            final boolean wasShowing = suspendedForCapture ? wasShowingBeforeSuspend : showing;
+            suspendedForCapture = false;
             captureOnlyMode = (!wasShowing && !alwaysOnMode);
             blinkIntensity = 1.0f;
+
             int resolvedDisplay = resolveTargetDisplayId(displayId);
             if (!wasShowing || borderView == null || resolvedDisplay != attachedDisplayId) {
                 targetDisplayId = resolvedDisplay;
@@ -200,9 +301,12 @@ public class ControlOverlayManager {
                     detachPill();
                     attachPill(resolvedDisplay);
                 }
-                startAnimators();
                 showing = (borderView != null);
+            } else {
+                if (borderView != null) borderView.setVisibility(View.VISIBLE);
+                if (pillView != null && showPill) pillView.setVisibility(View.VISIBLE);
             }
+            startAnimators();
 
             final String previousLabel = currentLabel;
             currentLabel = cleanLabel(label, "Capturing screen");
@@ -221,6 +325,23 @@ public class ControlOverlayManager {
         });
     }
 
+    /**
+     * Runs a smooth 6-second showcase animation (Acting -> Pure White Capture Flash -> Thinking)
+     * ideal for testing DeX scaling or recording public launch demos / Instagram Reels.
+     */
+    public void showDemoShowcase(final int displayId) {
+        mainHandler.post(() -> {
+            if (!Settings.canDrawOverlays(ctx)) return;
+            showState(OverlayState.ACTING, "Swarm · Operating UI", displayId, 6500L);
+            mainHandler.postDelayed(() -> {
+                if (showing) showCaptureFlash("Reading UI Tree", displayId);
+            }, 2200L);
+            mainHandler.postDelayed(() -> {
+                if (showing) showState(OverlayState.THINKING, "Swarm · Planning next step", displayId, 2800L);
+            }, 4100L);
+        });
+    }
+
     public void hide() {
         mainHandler.post(this::hideImmediate);
     }
@@ -228,6 +349,11 @@ public class ControlOverlayManager {
     private void hideImmediate() {
         mainHandler.removeCallbacks(autoHideRunnable);
         mainHandler.removeCallbacks(transitionToThinkingRunnable);
+        mainHandler.removeCallbacks(restorePillTouchRunnable);
+        mainHandler.removeCallbacks(resumeSafetyRunnable);
+        suspendedForCapture = false;
+        wasShowingBeforeSuspend = false;
+        pillTouchPaused = false;
         stopAnimators();
         detachBorder();
         detachPill();
@@ -261,12 +387,25 @@ public class ControlOverlayManager {
         return ctx;
     }
 
+    private float densityFor(Context targetCtx) {
+        try {
+            float d = targetCtx.getResources().getDisplayMetrics().density;
+            if (d > 0.4f && d < 6f) return d;
+        } catch (Exception ignored) {}
+        return ctx.getResources().getDisplayMetrics().density;
+    }
+
+    private int dpScaled(float density, int v) {
+        return Math.round(v * density);
+    }
+
     private void attachBorder(int displayId) {
         Context targetCtx = contextForDisplay(displayId);
         WindowManager wm = (WindowManager) targetCtx.getSystemService(Context.WINDOW_SERVICE);
         if (wm == null) return;
 
-        BorderFrameView view = new BorderFrameView(targetCtx);
+        borderDensity = densityFor(targetCtx);
+        BorderFrameView view = new BorderFrameView(targetCtx, borderDensity);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -312,15 +451,20 @@ public class ControlOverlayManager {
         pillWindowManager = (WindowManager) pillCtx.getSystemService(Context.WINDOW_SERVICE);
         if (pillWindowManager == null) return;
 
+        pillDensity = densityFor(pillCtx);
+        DisplayMetrics dm = pillCtx.getResources().getDisplayMetrics();
+        pillDisplayWidth = Math.max(320, dm.widthPixels);
+        pillDisplayHeight = Math.max(320, dm.heightPixels);
+
         LinearLayout pill = new LinearLayout(pillCtx);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(12), dp(6), dp(8), dp(6));
+        pill.setPadding(dpScaled(pillDensity, 12), dpScaled(pillDensity, 6), dpScaled(pillDensity, 8), dpScaled(pillDensity, 6));
 
         pillBgDrawable = new GradientDrawable();
-        pillBgDrawable.setColor(Color.argb(235, 17, 22, 31));
-        pillBgDrawable.setStroke(dp(1), getStateColor());
-        pillBgDrawable.setCornerRadius(dp(20));
+        pillBgDrawable.setColor(Color.argb(238, 12, 14, 20));
+        pillBgDrawable.setStroke(dpScaled(pillDensity, 1), getStateColor());
+        pillBgDrawable.setCornerRadius(dpScaled(pillDensity, 20));
         pill.setBackground(pillBgDrawable);
 
         pillDotView = new TextView(pillCtx);
@@ -334,7 +478,7 @@ public class ControlOverlayManager {
         pillLabelView.setTextColor(Color.parseColor("#F8FAFC"));
         pillLabelView.setTextSize(12f);
         pillLabelView.setTypeface(null, Typeface.BOLD);
-        pillLabelView.setPadding(0, 0, dp(10), 0);
+        pillLabelView.setPadding(0, 0, dpScaled(pillDensity, 10), 0);
         pill.addView(pillLabelView);
 
         TextView stopBtn = new TextView(pillCtx);
@@ -342,16 +486,12 @@ public class ControlOverlayManager {
         stopBtn.setTextColor(Color.parseColor("#FCA5A5"));
         stopBtn.setTextSize(11f);
         stopBtn.setTypeface(null, Typeface.BOLD);
-        stopBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        stopBtn.setPadding(dpScaled(pillDensity, 10), dpScaled(pillDensity, 4), dpScaled(pillDensity, 10), dpScaled(pillDensity, 4));
         GradientDrawable stopBg = new GradientDrawable();
         stopBg.setColor(Color.parseColor("#451A1A"));
-        stopBg.setStroke(dp(1), Color.parseColor("#EF4444"));
-        stopBg.setCornerRadius(dp(14));
+        stopBg.setStroke(dpScaled(pillDensity, 1), Color.parseColor("#EF4444"));
+        stopBg.setCornerRadius(dpScaled(pillDensity, 14));
         stopBtn.setBackground(stopBg);
-        stopBtn.setOnClickListener(v -> {
-            hideImmediate();
-            if (stopCallback != null) stopCallback.onStopRequested();
-        });
         pill.addView(stopBtn);
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -362,15 +502,22 @@ public class ControlOverlayManager {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         );
-        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.x = 0;
-        lp.y = dp(42);
+        // Anchor in safe top-right corner away from center URL/search bars; clamp drag within screen bounds
+        lp.gravity = Gravity.TOP | Gravity.END;
+        lp.x = dpScaled(pillDensity, 12);
+        lp.y = dpScaled(pillDensity, 48);
         lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
 
-        // Allow dragging the pill anywhere on screen so it never blocks underlying UI
-        pill.setOnTouchListener(new View.OnTouchListener() {
+        final int touchSlop = Math.max(8, ViewConfiguration.get(pillCtx).getScaledTouchSlop());
+        final int safeMarginX = dpScaled(pillDensity, 6);
+        final int safeTopY = dpScaled(pillDensity, 28);
+        final int safeBottomY = dpScaled(pillDensity, 28);
+
+        View.OnTouchListener dragOrTapListener = new View.OnTouchListener() {
             private int startX, startY;
-            private float touchX, touchY;
+            private float downRawX, downRawY;
+            private boolean dragged;
+
             @Override
             public boolean onTouch(View v, MotionEvent event) {
                 if (pillLp == null || pillWindowManager == null) return false;
@@ -378,24 +525,50 @@ public class ControlOverlayManager {
                     case MotionEvent.ACTION_DOWN:
                         startX = pillLp.x;
                         startY = pillLp.y;
-                        touchX = event.getRawX();
-                        touchY = event.getRawY();
+                        downRawX = event.getRawX();
+                        downRawY = event.getRawY();
+                        dragged = false;
                         return true;
-                    case MotionEvent.ACTION_MOVE:
-                        pillLp.x = startX + Math.round(event.getRawX() - touchX);
-                        pillLp.y = startY + Math.round(event.getRawY() - touchY);
-                        try { pillWindowManager.updateViewLayout(pill, pillLp); } catch (Exception ignored) {}
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = event.getRawX() - downRawX;
+                        float dy = event.getRawY() - downRawY;
+                        if (!dragged && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+                            dragged = true;
+                        }
+                        if (dragged) {
+                            int pw = Math.max(pill.getWidth(), dpScaled(pillDensity, 160));
+                            int ph = Math.max(pill.getHeight(), dpScaled(pillDensity, 36));
+                            // Gravity.END means larger x moves left
+                            int nextX = startX - Math.round(dx);
+                            int nextY = startY + Math.round(dy);
+                            int maxX = Math.max(safeMarginX, pillDisplayWidth - pw - safeMarginX);
+                            int maxY = Math.max(safeTopY, pillDisplayHeight - ph - safeBottomY);
+                            pillLp.x = Math.max(safeMarginX, Math.min(maxX, nextX));
+                            pillLp.y = Math.max(safeTopY, Math.min(maxY, nextY));
+                            try { pillWindowManager.updateViewLayout(pill, pillLp); } catch (Exception ignored) {}
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        if (!dragged && v == stopBtn) {
+                            hideImmediate();
+                            if (stopCallback != null) stopCallback.onStopRequested();
+                        }
                         return true;
                 }
                 return false;
             }
-        });
+        };
+
+        pill.setOnTouchListener(dragOrTapListener);
+        stopBtn.setOnTouchListener(dragOrTapListener);
 
         try {
             pillWindowManager.addView(pill, lp);
             pillView = pill;
             pillLp = lp;
             pillDisplayId = displayId;
+            pillTouchPaused = false;
         } catch (Exception ignored) {
             pillView = null;
             pillLp = null;
@@ -414,12 +587,13 @@ public class ControlOverlayManager {
         pillLabelView = null;
         pillWindowManager = null;
         pillDisplayId = -1;
+        pillTouchPaused = false;
     }
 
     private void updatePillAppearance() {
         int color = (blinkIntensity > 0.25f) ? CAPTURE_BLINK_GLOW : getStateColor();
         if (pillBgDrawable != null) {
-            pillBgDrawable.setStroke(dp(1), color);
+            pillBgDrawable.setStroke(dpScaled(pillDensity, 1), color);
         }
         if (pillDotView != null) {
             pillDotView.setTextColor(color);
@@ -441,12 +615,13 @@ public class ControlOverlayManager {
     }
 
     private void invalidateBorder() {
-        if (borderView != null) {
+        if (borderView != null && borderView.getVisibility() == View.VISIBLE) {
             borderView.invalidate();
         }
     }
 
     private void startAnimators() {
+        if (suspendedForCapture) return;
         if (pulseAnimator == null) {
             pulseAnimator = ValueAnimator.ofFloat(0.68f, 1.0f);
             pulseAnimator.setDuration(1000);
@@ -494,7 +669,7 @@ public class ControlOverlayManager {
         }
         blinkIntensity = 1.0f;
         blinkAnimator = ValueAnimator.ofFloat(1f, 1f, 1f, 0.88f, 0.35f);
-        blinkAnimator.setDuration(1600);
+        blinkAnimator.setDuration(1400);
         blinkAnimator.addUpdateListener(anim -> {
             blinkIntensity = (Float) anim.getAnimatedValue();
             invalidateBorder();
@@ -522,10 +697,6 @@ public class ControlOverlayManager {
         return trimmed.isEmpty() ? fallback : trimmed;
     }
 
-    private int dp(int v) {
-        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
-    }
-
     private class BorderFrameView extends View {
         private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint lightSegPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -533,13 +704,19 @@ public class ControlOverlayManager {
         private final Paint blinkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
         private final Path borderPath = new Path();
+        private final float localDensity;
 
-        BorderFrameView(Context context) {
+        BorderFrameView(Context context, float localDensity) {
             super(context);
+            this.localDensity = localDensity;
             glowPaint.setStyle(Paint.Style.STROKE);
             lightSegPaint.setStyle(Paint.Style.STROKE);
             darkSegPaint.setStyle(Paint.Style.STROKE);
             blinkPaint.setStyle(Paint.Style.STROKE);
+        }
+
+        private float dpLocal(int v) {
+            return v * localDensity;
         }
 
         @Override
@@ -549,10 +726,10 @@ public class ControlOverlayManager {
             float h = getHeight();
             if (w <= 0 || h <= 0) return;
 
-            float strokePx = dp(strokeDp);
+            float strokePx = dpLocal(strokeDp);
             float glowPx = strokePx * 2.5f;
             float inset = strokePx / 2f;
-            float radius = dp(18);
+            float radius = dpLocal(targetDisplayId == Display.DEFAULT_DISPLAY ? 18 : 8);
             rect.set(inset, inset, w - inset, h - inset);
             borderPath.reset();
             borderPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
@@ -588,8 +765,8 @@ public class ControlOverlayManager {
             canvas.drawPath(borderPath, lightSegPaint);
 
             // 3. Spinning primary-color segments chasing CW or CCW around the perimeter
-            float segLen = dp(42);
-            float gapLen = dp(38);
+            float segLen = dpLocal(42);
+            float gapLen = dpLocal(38);
             float period = segLen + gapLen;
             float phase = isClockwiseSpin() ? -(spinPhase * period) : (spinPhase * period);
             darkSegPaint.setColor(baseColor);

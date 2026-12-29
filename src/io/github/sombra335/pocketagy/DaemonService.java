@@ -24,20 +24,27 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class DaemonService extends Service {
 
     public static final String ACTION_START = "io.github.sombra335.pocketagy.START_DAEMON";
     public static final String ACTION_STOP = "io.github.sombra335.pocketagy.STOP_DAEMON";
     public static final String ACTION_STATUS = "io.github.sombra335.pocketagy.DAEMON_STATUS";
+    public static final String ACTION_HUB_READY = "io.github.sombra335.pocketagy.HUB_READY";
     public static final String ACTION_TEST_OVERLAY = "io.github.sombra335.pocketagy.TEST_OVERLAY";
     public static final String ACTION_TEST_CAPTURE = "io.github.sombra335.pocketagy.TEST_CAPTURE";
+    public static final String ACTION_DEMO_SHOWCASE = "io.github.sombra335.pocketagy.DEMO_SHOWCASE";
     public static final String ACTION_REFRESH_OVERLAY = "io.github.sombra335.pocketagy.REFRESH_OVERLAY";
     public static final String EXTRA_DEVICE_NAME = "device_name";
     public static final String EXTRA_ADB_PORT = "adb_port";
     public static final String EXTRA_RUNNING = "running";
+    public static final String EXTRA_HUB_URL = "hub_url";
 
     public static final String PREFS_NAME = "pocket_agy_prefs";
+    public static final String KEY_WORKSPACE_MODE = "workspace_mode"; // "hub" | "cloud"
+    public static final String KEY_ENABLE_REMOTE_PC = "enable_remote_pc";
     public static final String KEY_OVERLAY_MODE = "overlay_mode";
     public static final String KEY_OVERLAY_COLOR = "overlay_color";
     public static final String KEY_OVERLAY_THICKNESS = "overlay_thickness";
@@ -49,13 +56,19 @@ public class DaemonService extends Service {
     public static final String KEY_ARTIFACT_POLICY = "artifact_review_policy";
     public static final String KEY_ALLOW_NON_WORKSPACE = "allow_non_workspace";
 
+    public static final int HUB_PORT = 4400;
     private static final String CHANNEL_ID = "pocket_agy_daemon";
     private static final int NOTIF_ID = 101;
     private static final int OVERLAY_PORT = 18765;
+    private static final Pattern HUB_URL_PATTERN = Pattern.compile("(https?://(?:localhost|127\\.0\\.0\\.1):[0-9]+/[^\\s\"'<>]*)");
 
     private static volatile boolean running = false;
-    private Process prootProcess;
-    private Thread workerThread;
+    private static volatile String currentHubUrl = null;
+
+    private Process hubProcess;
+    private Process remoteProcess;
+    private Thread hubWorkerThread;
+    private Thread remoteWorkerThread;
     private PowerManager.WakeLock wakeLock;
 
     private ControlOverlayManager overlayManager;
@@ -66,6 +79,10 @@ public class DaemonService extends Service {
 
     public static boolean isRunning() {
         return running;
+    }
+
+    public static String getCurrentHubUrl() {
+        return currentHubUrl;
     }
 
     @Override
@@ -116,17 +133,19 @@ public class DaemonService extends Service {
         if (ACTION_TEST_OVERLAY.equals(action)) {
             applyOverlayStyleFromPrefs();
             overlayManager.showState(ControlOverlayManager.OverlayState.ACTING, "Preview · Clicking", android.view.Display.DEFAULT_DISPLAY, 5000L);
-            if (!running) {
-                stopSelfAfterDelay();
-            }
+            if (!running) stopSelfAfterDelay(5300L);
             return START_NOT_STICKY;
         }
         if (ACTION_TEST_CAPTURE.equals(action)) {
             applyOverlayStyleFromPrefs();
             overlayManager.showCaptureFlash("Capturing screen", android.view.Display.DEFAULT_DISPLAY);
-            if (!running) {
-                stopSelfAfterDelay();
-            }
+            if (!running) stopSelfAfterDelay(2200L);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_DEMO_SHOWCASE.equals(action)) {
+            applyOverlayStyleFromPrefs();
+            overlayManager.showDemoShowcase(android.view.Display.DEFAULT_DISPLAY);
+            if (!running) stopSelfAfterDelay(7000L);
             return START_NOT_STICKY;
         }
         if (ACTION_REFRESH_OVERLAY.equals(action)) {
@@ -147,7 +166,11 @@ public class DaemonService extends Service {
             ? intent.getStringExtra(EXTRA_ADB_PORT)
             : "5555";
 
-        startForeground(NOTIF_ID, buildNotification("Running as " + deviceName));
+        String wsMode = getPrefs().getString(KEY_WORKSPACE_MODE, "hub");
+        String notifText = "hub".equals(wsMode)
+            ? "Local Desktop Hub active · " + deviceName
+            : "Running as " + deviceName;
+        startForeground(NOTIF_ID, buildNotification(notifText));
         applyOverlayStyleFromPrefs();
         if ("always".equals(getPrefs().getString(KEY_OVERLAY_MODE, "auto"))) {
             overlayManager.showState(ControlOverlayManager.OverlayState.THINKING, "Thinking…", android.view.Display.DEFAULT_DISPLAY, 0L);
@@ -163,12 +186,12 @@ public class DaemonService extends Service {
     private void applyOverlayStyleFromPrefs() {
         if (overlayManager == null) return;
         SharedPreferences p = getPrefs();
-        String colorHex = p.getString(KEY_OVERLAY_COLOR, "#3B82F6");
+        String colorHex = p.getString(KEY_OVERLAY_COLOR, "#8B5CF6");
         int color;
         try {
             color = Color.parseColor(colorHex);
         } catch (Exception e) {
-            color = Color.parseColor("#3B82F6");
+            color = Color.parseColor("#8B5CF6");
         }
         int thickness = p.getInt(KEY_OVERLAY_THICKNESS, 5);
         boolean showPill = p.getBoolean(KEY_OVERLAY_PILL, true);
@@ -177,9 +200,9 @@ public class DaemonService extends Service {
         overlayManager.updateStyle(color, thickness, showPill, spinDir, alwaysOn);
     }
 
-    private void stopSelfAfterDelay() {
+    private void stopSelfAfterDelay(long delayMs) {
         new Thread(() -> {
-            try { Thread.sleep(5300); } catch (InterruptedException ignored) {}
+            try { Thread.sleep(delayMs); } catch (InterruptedException ignored) {}
             if (!running) {
                 stopSelf();
             }
@@ -190,7 +213,7 @@ public class DaemonService extends Service {
         if (overlayServerThread != null) return;
         overlayServerThread = new Thread(() -> {
             try {
-                overlayServer = new ServerSocket(OVERLAY_PORT, 8, InetAddress.getByName("127.0.0.1"));
+                overlayServer = new ServerSocket(OVERLAY_PORT, 16, InetAddress.getByName("127.0.0.1"));
                 while (!Thread.currentThread().isInterrupted() && overlayServer != null && !overlayServer.isClosed()) {
                     try (Socket client = overlayServer.accept()) {
                         client.setSoTimeout(1500);
@@ -228,12 +251,28 @@ public class DaemonService extends Service {
             }
             return;
         }
+        if (path.startsWith("/overlay/suspend")) {
+            int ms = parseIntQueryParam(path, "ms", 4000);
+            overlayManager.suspendForCapture(ms);
+            return;
+        }
+        if (path.startsWith("/overlay/touchpause")) {
+            int ms = parseIntQueryParam(path, "ms", 700);
+            overlayManager.pausePillTouch(ms);
+            return;
+        }
+
         int displayId = parseIntQueryParam(path, "display",
             parseIntQueryParam(path, "displayId", android.view.Display.DEFAULT_DISPLAY));
         if (displayId < 0 || displayId > 1000) {
             displayId = overlayManager.getTargetDisplayId();
         }
 
+        if (path.startsWith("/overlay/demo")) {
+            applyOverlayStyleFromPrefs();
+            overlayManager.showDemoShowcase(displayId);
+            return;
+        }
         if (path.startsWith("/overlay/capture") || path.startsWith("/overlay/blink")) {
             if (getPrefs().getBoolean(KEY_OVERLAY_CAPTURE_FLASH, true)) {
                 String label = parseStringQueryParam(path, "label", "Capturing screen");
@@ -290,15 +329,18 @@ public class DaemonService extends Service {
     }
 
     private synchronized void startDaemon(String deviceName, String adbPort) {
-        if (running && prootProcess != null && prootProcess.isAlive()) {
+        boolean anyAlive = (hubProcess != null && hubProcess.isAlive())
+            || (remoteProcess != null && remoteProcess.isAlive());
+        if (running && anyAlive) {
             broadcastStatus(true);
+            if (currentHubUrl != null) {
+                broadcastHubReady(currentHubUrl);
+            }
             return;
         }
-        if (prootProcess != null) {
-            try { prootProcess.destroyForcibly(); } catch (Exception ignored) {}
-            prootProcess = null;
-        }
+        destroyProcesses();
         running = true;
+        currentHubUrl = null;
         broadcastStatus(true);
 
         try {
@@ -309,79 +351,156 @@ public class DaemonService extends Service {
             }
         } catch (Exception ignored) {}
 
-        workerThread = new Thread(() -> {
-            String safeName = deviceName.replace("'", "").replace("\"", "");
-            String safePort = adbPort.replaceAll("[^0-9]", "");
-            if (safePort.isEmpty() || safePort.length() > 5) safePort = "5555";
+        final String safeName = deviceName.replace("'", "").replace("\"", "");
+        final String safePort = sanitizePort(adbPort);
+        final SharedPreferences prefs = getPrefs();
+        final String wsMode = prefs.getString(KEY_WORKSPACE_MODE, "hub");
+        final boolean startLocalHub = "hub".equals(wsMode);
+        final boolean startRemotePc = !"hub".equals(wsMode) || prefs.getBoolean(KEY_ENABLE_REMOTE_PC, true);
 
-            String adbCmd = "adb connect 127.0.0.1:" + safePort + " >/dev/null 2>&1 || true; ";
-            if (!"5555".equals(safePort)) {
-                adbCmd += "adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true; ";
-            }
-            String cmd =
-                "pkill -9 -x agy >/dev/null 2>&1 || true; " +
-                adbCmd +
-                "agy remote-control start --name '" + safeName + "' >/dev/null 2>&1 || true; " +
-                "if [ -f /root/.gemini/antigravity-cli/antigravity-cli-daemon.pid ]; then " +
-                "  kill $(cat /root/.gemini/antigravity-cli/antigravity-cli-daemon.pid) 2>/dev/null || true; " +
-                "  sleep 1; " +
-                "fi; " +
-                "pkill -9 -x agy >/dev/null 2>&1 || true; " +
-                "exec agy remote-control serve";
-
-            Process localProc = null;
+        hubWorkerThread = new Thread(() -> {
             try (FileOutputStream logOut = new FileOutputStream(EngineManager.getLogFile(this), false)) {
                 try {
                     EngineManager.writePhoneMemory(this, safeName, safePort);
                     EngineManager.installAdbOverlayWrapper(this);
+                    EngineManager.installAndroidHelpers(this);
                     EngineManager.installAndroidSkills(this);
-                    SharedPreferences p = getPrefs();
                     EngineManager.syncCliSettings(
                         this,
-                        p.getString(KEY_TOOL_PERMISSION, "request-review"),
-                        p.getString(KEY_AGENT_MODE, ""),
-                        p.getString(KEY_ARTIFACT_POLICY, "asks-for-review"),
-                        p.getBoolean(KEY_ALLOW_NON_WORKSPACE, false)
+                        prefs.getString(KEY_TOOL_PERMISSION, "request-review"),
+                        prefs.getString(KEY_AGENT_MODE, ""),
+                        prefs.getString(KEY_ARTIFACT_POLICY, "asks-for-review"),
+                        prefs.getBoolean(KEY_ALLOW_NON_WORKSPACE, false)
                     );
-                    logOut.write(("Synced phone memory, overlay wrapper & CLI settings for " + safeName + "\n").getBytes(StandardCharsets.UTF_8));
+                    appendLog(logOut, "Pocket AGY v2.0 synced phone memory, helpers, 6 skills & CLI settings for " + safeName);
                 } catch (Exception memEx) {
-                    logOut.write(("WARN: startup sync failed: " + memEx.getMessage() + "\n").getBytes(StandardCharsets.UTF_8));
+                    appendLog(logOut, "WARN: startup sync failed: " + memEx.getMessage());
                 }
-                localProc = EngineManager.createProotProcess(this, cmd).start();
-                prootProcess = localProc;
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(localProc.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        logOut.write((line + "\n").getBytes(StandardCharsets.UTF_8));
-                        logOut.flush();
+
+                // Clean up stale agy daemons & reconnect self-ADB once before launching services
+                String prepCmd =
+                    "pkill -9 -x agy >/dev/null 2>&1 || true; " +
+                    "adb connect 127.0.0.1:" + safePort + " >/dev/null 2>&1 || true; " +
+                    (!"5555".equals(safePort) ? "adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true; " : "") +
+                    "true";
+                try {
+                    EngineManager.runProotAndCapture(this, prepCmd);
+                } catch (Exception ignored) {}
+
+                if (startRemotePc) {
+                    launchRemoteControlWorker(safeName);
+                }
+
+                if (startLocalHub) {
+                    appendLog(logOut, "Starting Local Antigravity Hub on 127.0.0.1:" + HUB_PORT + "...");
+                    Process localHub = EngineManager.createProotProcess(
+                        this,
+                        "exec agy --hub --hub-port " + HUB_PORT
+                    ).start();
+                    hubProcess = localHub;
+
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(localHub.getInputStream()))) {
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            appendLog(logOut, "[hub] " + line);
+                            Matcher m = HUB_URL_PATTERN.matcher(line);
+                            if (m.find()) {
+                                String rawUrl = m.group(1).replace("http://localhost:", "http://127.0.0.1:");
+                                currentHubUrl = rawUrl;
+                                broadcastHubReady(rawUrl);
+                            }
+                        }
+                    }
+                    localHub.waitFor();
+                } else {
+                    // Wait on remote worker if hub is disabled
+                    if (remoteWorkerThread != null) {
+                        remoteWorkerThread.join();
                     }
                 }
-                localProc.waitFor();
             } catch (Exception e) {
-                try (FileOutputStream logOut = new FileOutputStream(EngineManager.getLogFile(this), true)) {
-                    logOut.write(("INFO: " + e.getMessage() + "\n").getBytes(StandardCharsets.UTF_8));
-                } catch (Exception ignored) {}
+                appendLogSafe("INFO: " + e.getMessage());
             } finally {
-                if (prootProcess == localProc) {
-                    prootProcess = null;
-                    running = false;
-                    if (overlayManager != null) overlayManager.hide();
-                    broadcastStatus(false);
+                if (hubProcess == null || !hubProcess.isAlive()) {
+                    if (remoteProcess == null || !remoteProcess.isAlive()) {
+                        running = false;
+                        currentHubUrl = null;
+                        if (overlayManager != null) overlayManager.hide();
+                        broadcastStatus(false);
+                    }
                 }
             }
         });
-        workerThread.start();
+        hubWorkerThread.start();
+    }
+
+    private void launchRemoteControlWorker(final String safeName) {
+        remoteWorkerThread = new Thread(() -> {
+            Process localRemote = null;
+            try {
+                String cmd =
+                    "agy remote-control start --name '" + safeName + "' >/dev/null 2>&1 || true; " +
+                    "if [ -f /root/.gemini/antigravity-cli/antigravity-cli-daemon.pid ]; then " +
+                    "  kill $(cat /root/.gemini/antigravity-cli/antigravity-cli-daemon.pid) 2>/dev/null || true; " +
+                    "  sleep 1; " +
+                    "fi; " +
+                    "exec agy remote-control serve";
+                localRemote = EngineManager.createProotProcess(this, cmd).start();
+                remoteProcess = localRemote;
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(localRemote.getInputStream()))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        appendLogSafe("[remote] " + line);
+                    }
+                }
+                localRemote.waitFor();
+            } catch (Exception e) {
+                appendLogSafe("[remote] " + e.getMessage());
+            } finally {
+                if (remoteProcess == localRemote) {
+                    remoteProcess = null;
+                }
+            }
+        });
+        remoteWorkerThread.start();
+    }
+
+    private static String sanitizePort(String port) {
+        String safe = port != null ? port.replaceAll("[^0-9]", "") : "";
+        return (safe.isEmpty() || safe.length() > 5) ? "5555" : safe;
+    }
+
+    private static synchronized void appendLog(FileOutputStream out, String line) {
+        try {
+            out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        } catch (Exception ignored) {}
+    }
+
+    private synchronized void appendLogSafe(String line) {
+        try (FileOutputStream logOut = new FileOutputStream(EngineManager.getLogFile(this), true)) {
+            logOut.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {}
+    }
+
+    private void destroyProcesses() {
+        if (hubProcess != null) {
+            try { hubProcess.destroyForcibly(); } catch (Exception ignored) {}
+            hubProcess = null;
+        }
+        if (remoteProcess != null) {
+            try { remoteProcess.destroyForcibly(); } catch (Exception ignored) {}
+            remoteProcess = null;
+        }
     }
 
     private synchronized void stopDaemon() {
         running = false;
+        currentHubUrl = null;
         if (overlayManager != null) {
             overlayManager.hide();
         }
-        if (prootProcess != null) {
-            prootProcess.destroyForcibly();
-            prootProcess = null;
-        }
+        destroyProcesses();
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
         }
@@ -392,6 +511,13 @@ public class DaemonService extends Service {
         Intent i = new Intent(ACTION_STATUS);
         i.setPackage(getPackageName());
         i.putExtra(EXTRA_RUNNING, isRunning);
+        sendBroadcast(i);
+    }
+
+    private void broadcastHubReady(String url) {
+        Intent i = new Intent(ACTION_HUB_READY);
+        i.setPackage(getPackageName());
+        i.putExtra(EXTRA_HUB_URL, url);
         sendBroadcast(i);
     }
 
@@ -411,7 +537,7 @@ public class DaemonService extends Service {
             ? new Notification.Builder(this, CHANNEL_ID)
             : new Notification.Builder(this);
 
-        return b.setContentTitle("Pocket AGY")
+        return b.setContentTitle("Pocket AGY v2.0")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentIntent(pi)

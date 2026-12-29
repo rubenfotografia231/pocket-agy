@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pocket AGY — Autonomous Android &amp; Samsung DeX Host</title>
-  <meta name="description" content="Run an ARM64 Linux CLI agent locally on your Android phone or Samsung DeX with zero PC setup, inline notification pairing, and app access control." />
+  <meta name="description" content="Run the full local Antigravity Desktop Hub, multi-agent /teamwork swarms, ARM64 Linux terminal, and safe per-display phone & Samsung DeX control — 100% zero-PC." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@300;400;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -786,102 +786,102 @@
     <section class="hero">
       <div class="hero-badge stagger stagger-1">
         <span class="hero-badge-dot" aria-hidden="true"></span>
-        <span>v1.5.0 · ARM64 Android &amp; Samsung DeX</span>
+        <span>v2.0.0 · Local Desktop Hub · Phone &amp; Samsung DeX</span>
       </div>
       <h1 class="hero-title font-serif stagger stagger-2">
-        Autonomous control for your <span class="shimmer-word">pocket.</span>
+        Desktop AGY &amp; swarms in your <span class="shimmer-word">pocket.</span>
       </h1>
       <p class="hero-sub stagger stagger-3">
-        Pocket AGY runs an isolated ARM64 Ubuntu workspace and local self-ADB bridge directly on your Android device — with zero Termux, zero PC setup, and per-display control overlays.
+        Pocket AGY v2.0 runs the full local Antigravity Desktop Hub (127.0.0.1:4400), multi-agent /teamwork Swarms, a built-in ARM64 Command Runner, 6 Android Skills, and a DPI-calibrated per-display control overlay — with zero Termux and zero PC setup.
       </p>
       <div class="hero-actions stagger stagger-4">
         <a href="https://github.com/sombra335/pocket-agy/releases/latest" class="shiny-btn-wrap">
-          <span class="shiny-btn-inner">Download v1.5.0 APK</span>
+          <span class="shiny-btn-inner">Download v2.0.0 APK</span>
         </a>
-        <a href="#setup" class="hero-link">5-Minute Zero-PC Setup</a>
+        <a href="#setup" class="hero-link">2-Minute Zero-PC Quickstart</a>
       </div>
     </section>
 
     <section class="ticker-section" id="metrics-ticker" aria-label="Architecture metrics">
       <div class="ticker-track">
         <div class="ticker-group">
-          <div class="ticker-item"><span class="ticker-label font-mono">Runtime</span><span class="ticker-val font-mono violet">proot + Ubuntu 24.04</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">Footprint</span><span class="ticker-val font-mono">~35 MB</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">Display Routing</span><span class="ticker-val font-mono cyan">Phone + DeX</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">Pairing UX</span><span class="ticker-val font-mono">Inline Notification</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">App Access</span><span class="ticker-val font-mono emerald">Allowlist Enforced</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">Capture Signal</span><span class="ticker-val font-mono">Pure White Flash</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Workspace</span><span class="ticker-val font-mono violet">Local Desktop Hub + Cloud</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Agents</span><span class="ticker-val font-mono cyan">/teamwork Swarms &amp; CLI</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Runtime</span><span class="ticker-val font-mono">Ubuntu 24.04 ARM64 proot</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Skills</span><span class="ticker-val font-mono emerald">6 Built-in Android Skills</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Display</span><span class="ticker-val font-mono cyan">Phone + Samsung DeX</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Safety</span><span class="ticker-val font-mono">Auto-Suspend Capture &amp; Allowlist</span></div>
         </div>
         <div class="ticker-group" aria-hidden="true">
-          <div class="ticker-item"><span class="ticker-label font-mono">Runtime</span><span class="ticker-val font-mono violet">proot + Ubuntu 24.04</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">Footprint</span><span class="ticker-val font-mono">~35 MB</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">Display Routing</span><span class="ticker-val font-mono cyan">Phone + DeX</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">Pairing UX</span><span class="ticker-val font-mono">Inline Notification</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">App Access</span><span class="ticker-val font-mono emerald">Allowlist Enforced</span></div>
-          <div class="ticker-item"><span class="ticker-label font-mono">Capture Signal</span><span class="ticker-val font-mono">Pure White Flash</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Workspace</span><span class="ticker-val font-mono violet">Local Desktop Hub + Cloud</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Agents</span><span class="ticker-val font-mono cyan">/teamwork Swarms &amp; CLI</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Runtime</span><span class="ticker-val font-mono">Ubuntu 24.04 ARM64 proot</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Skills</span><span class="ticker-val font-mono emerald">6 Built-in Android Skills</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Display</span><span class="ticker-val font-mono cyan">Phone + Samsung DeX</span></div>
+          <div class="ticker-item"><span class="ticker-label font-mono">Safety</span><span class="ticker-val font-mono">Auto-Suspend Capture &amp; Allowlist</span></div>
         </div>
       </div>
       <button type="button" class="ticker-pause-btn font-mono" id="ticker-toggle">Pause</button>
     </section>
 
     <section class="section" id="features">
-      <p class="section-eyebrow font-mono">Capabilities</p>
-      <h2 class="section-heading font-serif">Built for touchscreens, external monitors, and zero-PC autonomy.</h2>
+      <p class="section-eyebrow font-mono">Capabilities · v2.0</p>
+      <h2 class="section-heading font-serif">Built for touchscreens, Samsung DeX monitors, and multi-agent autonomy.</h2>
 
       <div class="feature-grid">
         <article class="feature-card">
           <div class="feature-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          </div>
+          <h3 class="feature-title font-serif">Local Desktop Hub</h3>
+          <p class="feature-desc">Boots agy --hub directly on 127.0.0.1:4400 for zero-latency desktop UI, artifacts, slash commands, and model controls — with a 1-tap Cloud switch and optional background PC Remote Access.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M10.5 7.5 6.5 16.5M13.5 7.5l4 9"/></svg>
+          </div>
+          <h3 class="feature-title font-serif">Swarms &amp; Agent View</h3>
+          <p class="feature-desc">Launch /teamwork multi-agent swarms, /goal runners, /plan architects, or headless agy turns from the native Swarm Manager — with live local conversation inspection.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          </div>
+          <h3 class="feature-title font-serif">Built-in Command Runner</h3>
+          <p class="feature-desc">Execute bash, git, python3, adb, pocket-tap-text, and pocket-type right inside your Ubuntu ARM64 container with live streaming output, quick chips, and DeX arrow-key history.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M9 3v18M3 9h18"/></svg>
           </div>
-          <h3 class="feature-title font-serif">Spinning Perimeter Overlay</h3>
-          <p class="feature-desc">Alternating primary and lighter segments spin clockwise or anticlockwise around only the active screen — Phone or Samsung DeX — with a pure white capture flash and draggable Stop pill.</p>
+          <h3 class="feature-title font-serif">Safe-Touch Control Overlay</h3>
+          <p class="feature-desc">DPI-calibrated for Phone &amp; DeX. Auto-suspends during screencap and uiautomator dumps so captures stay clean, auto-pauses Stop pill touch during taps, and clamps smoothly to screen bounds.</p>
         </article>
 
         <article class="feature-card">
           <div class="feature-icon" aria-hidden="true">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
           </div>
-          <h3 class="feature-title font-serif">Notification Pairing</h3>
-          <p class="feature-desc">Type your 6-digit Wireless Debugging code straight into the notification shade via RemoteInput without ever leaving Developer Options.</p>
+          <h3 class="feature-title font-serif">DeX Shortcuts &amp; Notification Pairing</h3>
+          <p class="feature-desc">Collapsible DeX desktop rail with Ctrl+K, Ctrl+M, Ctrl+T, Ctrl+R, and drag-and-drop — plus inline RemoteInput notification pairing for Wireless Debugging and persistent tcpip 5555.</p>
         </article>
 
         <article class="feature-card">
           <div class="feature-icon" aria-hidden="true">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           </div>
-          <h3 class="feature-title font-serif">App Access Control</h3>
-          <p class="feature-desc">Pick exactly which installed apps Pocket AGY may launch or automate in Settings → Apps, enforced directly in the local ADB wrapper.</p>
-        </article>
-
-        <article class="feature-card">
-          <div class="feature-icon" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-          </div>
-          <h3 class="feature-title font-serif">Native Samsung DeX</h3>
-          <p class="feature-desc">Automatically routes input events, app launches, and overlay borders to your external DeX display without breaking phone rotation lock.</p>
-        </article>
-
-        <article class="feature-card">
-          <div class="feature-icon" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
-          </div>
-          <h3 class="feature-title font-serif">Wi-Fi &amp; Mobile Data</h3>
-          <p class="feature-desc">One-tap tcpip 5555 and Phantom Process Killer bypass keep self-ADB alive across Wi-Fi and cellular networks until reboot.</p>
-        </article>
-
-        <article class="feature-card">
-          <div class="feature-icon" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          </div>
-          <h3 class="feature-title font-serif">Shared Vault</h3>
-          <p class="feature-desc">Maps /sdcard/PocketAGY directly to /root/shared inside proot so screenshots, scripts, and downloads stay effortless to reach.</p>
+          <h3 class="feature-title font-serif">6 Android Skills &amp; App Allowlist</h3>
+          <p class="feature-desc">Pre-installs 6 specialized Android &amp; DeX skills alongside an App Access Control allowlist and shared /sdcard/PocketAGY folder for zero-copy file exchange.</p>
         </article>
       </div>
     </section>
 
     <section class="section" id="setup">
-      <p class="section-eyebrow font-mono">Integration</p>
-      <h2 class="section-heading font-serif">Self-contained ARM64 host. Zero external dependencies.</h2>
+      <p class="section-eyebrow font-mono">Quickstart &amp; Build</p>
+      <h2 class="section-heading font-serif">Self-contained ARM64 host. Builds on PC or right on your phone.</h2>
 
       <div class="code-window" id="releases">
         <div class="code-toolbar">
@@ -890,19 +890,22 @@
             <span class="dot-y"></span>
             <span class="dot-g"></span>
           </div>
-          <span class="code-filename font-mono">install-and-pair.sh</span>
+          <span class="code-filename font-mono">quickstart-v2.sh</span>
           <button type="button" class="copy-btn font-mono" id="copy-code-btn">Copy</button>
         </div>
-        <pre class="code-body font-mono"><code id="code-snippet"><span class="tok-cmt"># 1. Install on Samsung devices into primary user 0</span>
-<span class="tok-kw">adb</span> install <span class="tok-cls">--user 0</span> -r <span class="tok-str">pocket-agy-v1.5.0-arm64.apk</span>
+        <pre class="code-body font-mono"><code id="code-snippet"><span class="tok-cmt"># 1. Install on Samsung / Android ARM64 into primary user 0</span>
+<span class="tok-kw">adb</span> install <span class="tok-cls">--user 0</span> -r <span class="tok-str">pocket-agy-v2.0.0-arm64.apk</span>
 
-<span class="tok-cmt"># 2. Inside Pocket AGY:</span>
-<span class="tok-cmt">#    Install Engine (~35 MB) -&gt; Sign in -&gt; Settings -&gt; ADB &amp; Files</span>
-<span class="tok-cmt">#    Tap "Open Developer Options" and reply with the 6-digit code in the notification!</span>
+<span class="tok-cmt"># 2. Or build directly from source on Linux / Termux (or .\build.ps1 on Windows)</span>
+<span class="tok-kw">./build.sh</span>
 
-<span class="tok-cmt"># 3. Verify self-ADB &amp; App Access Control inside proot</span>
-<span class="tok-kw">adb</span> devices
-<span class="tok-cls">cat</span> <span class="tok-str">/root/.pocket-agy/app_access.conf</span></code></pre>
+<span class="tok-cmt"># 3. Inside Pocket AGY v2.0:</span>
+<span class="tok-cmt">#    Install Engine (~35 MB) -&gt; Sign in -&gt; Launch Local Desktop Hub (:4400)</span>
+<span class="tok-cmt">#    Open Swarms (Ctrl+M), Command Runner (Ctrl+T), or Slash Cmds (Ctrl+K)</span>
+
+<span class="tok-cmt"># 4. Reliable self-ADB helpers included inside proot</span>
+<span class="tok-kw">pocket-tap-text</span> <span class="tok-str">"Search"</span>
+<span class="tok-kw">pocket-type</span> <span class="tok-str">"Hello from Pocket AGY v2.0"</span></code></pre>
       </div>
     </section>
   </main>

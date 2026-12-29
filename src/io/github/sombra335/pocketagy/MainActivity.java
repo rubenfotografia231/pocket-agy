@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -26,10 +28,11 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.view.DragEvent;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.FrameLayout;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -39,12 +42,15 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -61,6 +67,7 @@ public class MainActivity extends Activity {
     private static final String KEY_DEVICE_NAME = "device_name";
     private static final String KEY_STOP_ON_EXIT = "stop_on_exit";
     private static final String KEY_ADB_PORT = "adb_port";
+    private static final String KEY_SEEN_TOUR = "seen_quickstart_v2";
     private static final int REQ_FILE_CHOOSER = 2001;
     private static final int REQ_NOTIF_PERM = 2002;
 
@@ -70,12 +77,27 @@ public class MainActivity extends Activity {
     private ScrollView onboardingView;
     private LinearLayout settingsView;
     private WebView webView;
+    private LinearLayout hubLoadingOverlay;
+    private TextView hubLoadingTitle;
+    private TextView hubLoadingSub;
+
+    // Header & Adaptive Chrome (Phone Bottom Dock + DeX Left Rail)
     private TextView brandTitleText;
     private TextView devicePillBtn;
+    private Button modeSwitchPillBtn;
+    private Button railToggleBtn;
     private Button reloadHeaderBtn;
     private Button settingsHeaderBtn;
+    private LinearLayout dexLeftRail;
+    private LinearLayout phoneBottomDock;
+    private boolean dexRailVisible = true;
     private LinearLayout onboardingContainer;
     private LinearLayout settingsContent;
+
+    // Native v2.0 helpers
+    private SwarmPanelHelper swarmPanel;
+    private TerminalSheetHelper terminalSheet;
+    private QuickstartTourHelper quickstartTour;
 
     // Onboarding widgets
     private ProgressBar setupProgress;
@@ -93,6 +115,8 @@ public class MainActivity extends Activity {
     private Button settingsAgentToggleBtn;
     private EditText settingsNameInput;
     private Switch settingsStopSwitch;
+    private Button wsModeHubBtn, wsModeCloudBtn;
+    private Switch settingsRemotePcSwitch;
     private TextView settingsAdbBadge;
     private TextView settingsNsdHint;
     private EditText settingsPairPort;
@@ -139,6 +163,7 @@ public class MainActivity extends Activity {
     private Process loginProcess;
     private BufferedWriter loginStdin;
     private ValueCallback<Uri[]> fileCallback;
+    private String loadedHubUrl = null;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
@@ -146,6 +171,16 @@ public class MainActivity extends Activity {
         public void onReceive(Context context, Intent intent) {
             boolean isRunning = intent.getBooleanExtra(DaemonService.EXTRA_RUNNING, false);
             updateDaemonUi(isRunning);
+        }
+    };
+
+    private final BroadcastReceiver hubReadyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String url = intent.getStringExtra(DaemonService.EXTRA_HUB_URL);
+            if (url != null && !url.isEmpty() && isLocalHubMode()) {
+                loadHubUrlIfNeeded(url);
+            }
         }
     };
 
@@ -173,6 +208,16 @@ public class MainActivity extends Activity {
         if (!prefs.contains(KEY_DEVICE_NAME)) {
             prefs.edit().putString(KEY_DEVICE_NAME, EngineManager.getDefaultDeviceName(this)).apply();
         }
+        if (!prefs.contains(DaemonService.KEY_WORKSPACE_MODE)) {
+            prefs.edit().putString(DaemonService.KEY_WORKSPACE_MODE, "hub").apply();
+        }
+        if (!prefs.contains(DaemonService.KEY_OVERLAY_COLOR)) {
+            prefs.edit().putString(DaemonService.KEY_OVERLAY_COLOR, "#8B5CF6").apply();
+        }
+
+        swarmPanel = new SwarmPanelHelper(this, this::injectPromptIntoWebView);
+        terminalSheet = new TerminalSheetHelper(this);
+        quickstartTour = new QuickstartTourHelper(this);
 
         requestNotificationPermissionIfNeeded();
 
@@ -196,16 +241,54 @@ public class MainActivity extends Activity {
         applyResponsiveLayout();
 
         IntentFilter filter = new IntentFilter(DaemonService.ACTION_STATUS);
+        IntentFilter hubFilter = new IntentFilter(DaemonService.ACTION_HUB_READY);
         IntentFilter pairFilter = new IntentFilter(PairingNotificationHelper.ACTION_PAIRING_RESULT);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            registerReceiver(hubReadyReceiver, hubFilter, Context.RECEIVER_NOT_EXPORTED);
             registerReceiver(pairingReceiver, pairFilter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(statusReceiver, filter);
+            registerReceiver(hubReadyReceiver, hubFilter);
             registerReceiver(pairingReceiver, pairFilter);
         }
 
         refreshMode();
+        handleLaunchIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleLaunchIntent(intent);
+    }
+
+    private void handleLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        String panel = intent.getStringExtra("open_panel");
+        if (panel == null || panel.isEmpty()) return;
+        handler.postDelayed(() -> {
+            if ("settings".equalsIgnoreCase(panel)) {
+                openSettingsView();
+                int tab = intent.getIntExtra("settings_tab", 0);
+                selectSettingsTab(Math.max(0, Math.min(3, tab)));
+            } else if ("swarms".equalsIgnoreCase(panel)) {
+                swarmPanel.show();
+            } else if ("terminal".equalsIgnoreCase(panel)) {
+                terminalSheet.show();
+            } else if ("quickstart".equalsIgnoreCase(panel)) {
+                quickstartTour.show(() -> prefs.edit().putBoolean(KEY_SEEN_TOUR, true).apply());
+            } else if ("commands".equalsIgnoreCase(panel)) {
+                showQuickCommandsDialog();
+            } else if ("demo".equalsIgnoreCase(panel)) {
+                sendOverlayAction(DaemonService.ACTION_DEMO_SHOWCASE);
+            }
+        }, 350);
+    }
+
+    private boolean isLocalHubMode() {
+        return "hub".equals(prefs.getString(DaemonService.KEY_WORKSPACE_MODE, "hub"));
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -220,18 +303,16 @@ public class MainActivity extends Activity {
         boolean ready = EngineManager.isEngineInstalled(this) && EngineManager.isLoggedIn(this);
         settingsView.setVisibility(View.GONE);
         stopAdbDiscovery();
+        updateWorkspaceModeChip();
         if (ready) {
             onboardingView.setVisibility(View.GONE);
             workspaceView.setVisibility(View.VISIBLE);
             updateDaemonUi(DaemonService.isRunning());
             startDaemonService();
-            if (webView.getUrl() == null) {
-                webView.loadUrl(ANTIGRAVITY_URL);
-                handler.postDelayed(() -> {
-                    if (webView != null && DaemonService.isRunning()) {
-                        webView.reload();
-                    }
-                }, 2800);
+            loadActiveWorkspaceTarget();
+            if (!prefs.getBoolean(KEY_SEEN_TOUR, false)) {
+                prefs.edit().putBoolean(KEY_SEEN_TOUR, true).apply();
+                handler.postDelayed(() -> quickstartTour.show(null), 500);
             }
         } else {
             workspaceView.setVisibility(View.GONE);
@@ -240,16 +321,91 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void loadActiveWorkspaceTarget() {
+        if (isLocalHubMode()) {
+            String hubUrl = DaemonService.getCurrentHubUrl();
+            if (hubUrl != null && !hubUrl.isEmpty()) {
+                loadHubUrlIfNeeded(hubUrl);
+            } else {
+                showHubLoadingOverlay("Starting Local Desktop Hub…", "Booting ARM64 Antigravity server on 127.0.0.1:" + DaemonService.HUB_PORT);
+            }
+        } else {
+            hideHubLoadingOverlay();
+            String cur = webView.getUrl();
+            if (cur == null || cur.startsWith("http://127.0.0.1") || cur.startsWith("http://localhost")) {
+                webView.loadUrl(ANTIGRAVITY_URL);
+            }
+        }
+    }
+
+    private void loadHubUrlIfNeeded(String url) {
+        if (url == null || url.isEmpty()) return;
+        hideHubLoadingOverlay();
+        if (!url.equals(loadedHubUrl) || webView.getUrl() == null || !webView.getUrl().startsWith("http://127.0.0.1")) {
+            loadedHubUrl = url;
+            webView.loadUrl(url);
+        }
+    }
+
+    private void showHubLoadingOverlay(String title, String sub) {
+        if (hubLoadingOverlay != null) {
+            hubLoadingTitle.setText(title);
+            hubLoadingSub.setText(sub);
+            hubLoadingOverlay.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void hideHubLoadingOverlay() {
+        if (hubLoadingOverlay != null) {
+            hubLoadingOverlay.setVisibility(View.GONE);
+        }
+    }
+
+    private void toggleWorkspaceMode() {
+        String next = isLocalHubMode() ? "cloud" : "hub";
+        prefs.edit().putString(DaemonService.KEY_WORKSPACE_MODE, next).apply();
+        updateWorkspaceModeChip();
+        loadedHubUrl = null;
+        if ("hub".equals(next)) {
+            if (DaemonService.getCurrentHubUrl() == null) {
+                stopDaemonService();
+                handler.postDelayed(this::startDaemonService, 450);
+            }
+            Toast.makeText(this, "Switched to Local Desktop Hub", Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "Switched to Cloud Antigravity", Toast.LENGTH_SHORT).show();
+        }
+        loadActiveWorkspaceTarget();
+    }
+
+    private void updateWorkspaceModeChip() {
+        if (modeSwitchPillBtn == null) return;
+        boolean hub = isLocalHubMode();
+        modeSwitchPillBtn.setText(hub ? "⚡ Hub" : "☁ Cloud");
+        modeSwitchPillBtn.setTextColor(Color.parseColor(hub ? "#C4B5FD" : "#93C5FD"));
+        modeSwitchPillBtn.setBackground(pillDrawable(hub ? "#1A132F" : "#0E1A2B", hub ? "#6D28D9" : "#1D4ED8", 99));
+    }
+
     private void buildWorkspaceView() {
         workspaceView = new LinearLayout(this);
         workspaceView.setOrientation(LinearLayout.VERTICAL);
 
-        // Clean Google/Antigravity Header Bar
+        // Top Bar (Adaptive Phone + DeX Desktop)
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setBackgroundColor(Color.parseColor("#0A0A0A"));
-        bar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        bar.setPadding(dp(10), dp(8), dp(10), dp(8));
         bar.setGravity(Gravity.CENTER_VERTICAL);
+
+        railToggleBtn = makeHeaderBtn("☰");
+        LinearLayout.LayoutParams rtLp = (LinearLayout.LayoutParams) railToggleBtn.getLayoutParams();
+        rtLp.leftMargin = 0;
+        rtLp.rightMargin = dp(8);
+        railToggleBtn.setOnClickListener(v -> {
+            dexRailVisible = !dexRailVisible;
+            applyResponsiveLayout();
+        });
+        bar.addView(railToggleBtn);
 
         brandTitleText = new TextView(this);
         brandTitleText.setText("Pocket AGY");
@@ -266,24 +422,35 @@ public class MainActivity extends Activity {
         devicePillBtn.setSingleLine(true);
         devicePillBtn.setEllipsize(TextUtils.TruncateAt.END);
         devicePillBtn.setGravity(Gravity.CENTER_VERTICAL);
-        devicePillBtn.setMinHeight(dp(36));
+        devicePillBtn.setMinHeight(dp(34));
         devicePillBtn.setBackground(pillDrawable("#121216", "#26FFFFFF", 18));
-        devicePillBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
+        devicePillBtn.setPadding(dp(12), dp(5), dp(12), dp(5));
         devicePillBtn.setOnClickListener(v -> {
             if (DaemonService.isRunning()) stopDaemonService();
             else startDaemonService();
         });
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillLp.leftMargin = dp(12);
+        pillLp.leftMargin = dp(10);
         bar.addView(devicePillBtn, pillLp);
+
+        modeSwitchPillBtn = makeHeaderBtn("⚡ Hub");
+        modeSwitchPillBtn.setOnClickListener(v -> toggleWorkspaceMode());
+        bar.addView(modeSwitchPillBtn);
 
         View spacer = new View(this);
         bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         reloadHeaderBtn = makeHeaderBtn("↻");
         reloadHeaderBtn.setTextSize(15f);
-        reloadHeaderBtn.setOnClickListener(v -> webView.reload());
+        reloadHeaderBtn.setOnClickListener(v -> {
+            if (isLocalHubMode() && DaemonService.getCurrentHubUrl() == null) {
+                startDaemonService();
+                loadActiveWorkspaceTarget();
+            } else {
+                webView.reload();
+            }
+        });
         bar.addView(reloadHeaderBtn);
 
         settingsHeaderBtn = makeHeaderBtn("⚙ Settings");
@@ -298,10 +465,259 @@ public class MainActivity extends Activity {
         workspaceView.addView(divider, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
+        // Main Split Row: DeX Left Desktop Rail + WebView Container
+        LinearLayout mainRow = new LinearLayout(this);
+        mainRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        dexLeftRail = buildDexLeftRail();
+        mainRow.addView(dexLeftRail, new LinearLayout.LayoutParams(
+            dp(192), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        FrameLayout webContainer = new FrameLayout(this);
         webView = new WebView(this);
         configureWebView(webView);
-        workspaceView.addView(webView, new LinearLayout.LayoutParams(
+        webContainer.addView(webView, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Clean native dark loading state while Local Hub boots
+        hubLoadingOverlay = new LinearLayout(this);
+        hubLoadingOverlay.setOrientation(LinearLayout.VERTICAL);
+        hubLoadingOverlay.setGravity(Gravity.CENTER);
+        hubLoadingOverlay.setBackgroundColor(Color.parseColor("#050508"));
+        hubLoadingOverlay.setPadding(dp(28), dp(28), dp(28), dp(28));
+        hubLoadingOverlay.setVisibility(View.GONE);
+
+        ProgressBar spinner = new ProgressBar(this);
+        hubLoadingOverlay.addView(spinner);
+
+        hubLoadingTitle = new TextView(this);
+        hubLoadingTitle.setText("Starting Local Desktop Hub…");
+        hubLoadingTitle.setTextColor(Color.parseColor("#FFFFFF"));
+        hubLoadingTitle.setTextSize(18f);
+        hubLoadingTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        hubLoadingTitle.setGravity(Gravity.CENTER);
+        hubLoadingTitle.setPadding(0, dp(14), 0, dp(6));
+        hubLoadingOverlay.addView(hubLoadingTitle);
+
+        hubLoadingSub = new TextView(this);
+        hubLoadingSub.setText("Booting ARM64 Antigravity server on 127.0.0.1:" + DaemonService.HUB_PORT);
+        hubLoadingSub.setTextColor(Color.parseColor("#94A3B8"));
+        hubLoadingSub.setTextSize(12.5f);
+        hubLoadingSub.setGravity(Gravity.CENTER);
+        hubLoadingOverlay.addView(hubLoadingSub);
+
+        Button fallbackCloudBtn = makeSecondaryBtn("Open Cloud Workspace Instead");
+        fallbackCloudBtn.setOnClickListener(v -> toggleWorkspaceMode());
+        LinearLayout.LayoutParams fcLp = new LinearLayout.LayoutParams(dp(250), dp(42));
+        fcLp.topMargin = dp(18);
+        hubLoadingOverlay.addView(fallbackCloudBtn, fcLp);
+
+        webContainer.addView(hubLoadingOverlay, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Drag-and-drop support for Samsung DeX multi-window workflows
+        webContainer.setOnDragListener((v, event) -> {
+            if (event.getAction() == DragEvent.ACTION_DROP) {
+                ClipData cd = event.getClipData();
+                if (cd != null && cd.getItemCount() > 0) {
+                    CharSequence text = cd.getItemAt(0).coerceToText(this);
+                    if (text != null && text.length() > 0) {
+                        injectPromptIntoWebView(text.toString());
+                    }
+                }
+                return true;
+            }
+            return true;
+        });
+
+        mainRow.addView(webContainer, new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        workspaceView.addView(mainRow, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Phone Thumb-Zone Bottom Dock
+        phoneBottomDock = buildPhoneBottomDock();
+        workspaceView.addView(phoneBottomDock, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private LinearLayout buildDexLeftRail() {
+        LinearLayout rail = new LinearLayout(this);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setBackgroundColor(Color.parseColor("#08080D"));
+        rail.setPadding(dp(10), dp(12), dp(10), dp(12));
+
+        TextView railLabel = new TextView(this);
+        railLabel.setText("DESKTOP COMMAND");
+        railLabel.setTextColor(Color.parseColor("#71717A"));
+        railLabel.setTextSize(10f);
+        railLabel.setTypeface(null, Typeface.BOLD);
+        railLabel.setPadding(dp(8), 0, 0, dp(8));
+        rail.addView(railLabel);
+
+        rail.addView(makeRailBtn("⚡ Workspace", "Hub / Cloud", v -> loadActiveWorkspaceTarget()));
+        rail.addView(makeRailBtn("🐝 Swarms", "Ctrl+M", v -> swarmPanel.show()));
+        rail.addView(makeRailBtn(">_ Terminal", "Ctrl+T", v -> terminalSheet.show()));
+        rail.addView(makeRailBtn("⌘ Slash Cmds", "Ctrl+K", v -> showQuickCommandsDialog()));
+        rail.addView(makeRailBtn("📁 Shared Files", "/sdcard/PocketAGY", v -> openSharedFolder()));
+
+        View spacer = new View(this);
+        rail.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
+
+        rail.addView(makeRailBtn("🎬 Demo Frame", "6s Showcase", v -> triggerDemoShowcase()));
+        rail.addView(makeRailBtn("🧭 Quickstart", "v2.0 Guide", v -> quickstartTour.show(null)));
+        rail.addView(makeRailBtn("⚙ Settings", "Ctrl+,", v -> openSettingsView()));
+        return rail;
+    }
+
+    private LinearLayout makeRailBtn(String title, String sub, View.OnClickListener listener) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setBackground(pillDrawable("#0F0F16", "#1AFFFFFF", 12));
+        item.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(7);
+        item.setLayoutParams(lp);
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextColor(Color.parseColor("#F8FAFC"));
+        t.setTextSize(12.5f);
+        t.setTypeface(null, Typeface.BOLD);
+        item.addView(t);
+
+        TextView s = new TextView(this);
+        s.setText(sub);
+        s.setTextColor(Color.parseColor("#71717A"));
+        s.setTextSize(10f);
+        item.addView(s);
+
+        item.setOnClickListener(listener);
+        return item;
+    }
+
+    private LinearLayout buildPhoneBottomDock() {
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.HORIZONTAL);
+        dock.setBackgroundColor(Color.parseColor("#0A0A0E"));
+        dock.setPadding(dp(8), dp(6), dp(8), dp(8));
+        dock.setGravity(Gravity.CENTER_VERTICAL);
+
+        dock.addView(makeDockBtn("⚡ Hub", v -> {
+            if (settingsView.getVisibility() == View.VISIBLE) closeSettingsView();
+            loadActiveWorkspaceTarget();
+        }), chipLp(true));
+        dock.addView(makeDockBtn("🐝 Swarms", v -> swarmPanel.show()), chipLp(true));
+        dock.addView(makeDockBtn(">_ Term", v -> terminalSheet.show()), chipLp(true));
+        dock.addView(makeDockBtn("⌘ Cmds", v -> showQuickCommandsDialog()), chipLp(false));
+        return dock;
+    }
+
+    private Button makeDockBtn(String label, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(11.5f);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setTextColor(Color.parseColor("#E2E8F0"));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setSingleLine(true);
+        b.setBackground(pillDrawable("#12121A", "#24FFFFFF", 14));
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private void showQuickCommandsDialog() {
+        final String[] labels = new String[] {
+            "/teamwork — Launch parallel multi-agent swarm",
+            "/goal — Autonomous end-to-end execution",
+            "/plan — Step-by-step architecture plan",
+            "/boost — Deep thinking + rigorous verification",
+            "/grill-me — Interactive design interview",
+            "/compact — Summarize & free context window",
+            "/schedule — Recurring job or timer",
+            "📱 Phone Control — Inspect UI & automate screen",
+            "🖥 DeX Workspace — Control Samsung DeX display",
+            "🎬 Demo Showcase — 6s animated overlay preview"
+        };
+        final String[] payloads = new String[] {
+            "/teamwork ",
+            "/goal ",
+            "/plan ",
+            "/boost ",
+            "/grill-me ",
+            "/compact",
+            "/schedule ",
+            "Use android-phone-control (pocket-tap-text / pocket-type) to ",
+            "Use android-dex-workspace to inspect my DeX display and ",
+            "__DEMO__"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("Quick Slash Commands & Actions")
+            .setItems(labels, (d, which) -> {
+                if ("__DEMO__".equals(payloads[which])) {
+                    triggerDemoShowcase();
+                } else {
+                    injectPromptIntoWebView(payloads[which]);
+                }
+            })
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    private void triggerDemoShowcase() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Grant overlay permission to run Demo Showcase.", Toast.LENGTH_SHORT).show();
+            openOverlayPermissionSettings();
+            return;
+        }
+        sendOverlayAction(DaemonService.ACTION_DEMO_SHOWCASE);
+        Toast.makeText(this, "Playing 6s Demo Showcase overlay…", Toast.LENGTH_SHORT).show();
+    }
+
+    private void injectPromptIntoWebView(String promptText) {
+        if (promptText == null || promptText.isEmpty()) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("Pocket AGY Command", promptText));
+            }
+        } catch (Exception ignored) {}
+
+        if (webView == null || workspaceView.getVisibility() != View.VISIBLE) {
+            Toast.makeText(this, "Copied command to clipboard: " + promptText, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String quoted = JSONObject.quote(promptText);
+        String js =
+            "(function(txt){" +
+            "  var el = document.activeElement;" +
+            "  if(!el || (el.tagName!=='TEXTAREA' && el.tagName!=='INPUT' && !el.isContentEditable)){" +
+            "    el = document.querySelector('textarea, [contenteditable=\"true\"], input[type=\"text\"]');" +
+            "  }" +
+            "  if(!el) return 'copied';" +
+            "  el.focus();" +
+            "  if(el.isContentEditable){" +
+            "    document.execCommand('insertText', false, txt);" +
+            "  } else {" +
+            "    var setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');" +
+            "    if(setter && setter.set){ setter.set.call(el, txt); } else { el.value = txt; }" +
+            "    el.dispatchEvent(new Event('input', {bubbles:true}));" +
+            "  }" +
+            "  return 'injected';" +
+            "})(" + quoted + ");";
+        webView.evaluateJavascript(js, res -> {
+            if (res != null && res.contains("injected")) {
+                Toast.makeText(this, "Inserted into workspace composer", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "Copied to clipboard — tap prompt & paste", Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private void buildOnboardingView() {
@@ -315,26 +731,46 @@ public class MainActivity extends Activity {
         onboardingContainer.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout container = onboardingContainer;
 
+        TextView badge = new TextView(this);
+        badge.setText("POCKET AGY v2.0 · PHONE & SAMSUNG DEX");
+        badge.setTextColor(Color.parseColor("#A78BFA"));
+        badge.setTextSize(11f);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setBackground(pillDrawable("#141024", "#4C1D95", 99));
+        badge.setPadding(dp(12), dp(4), dp(12), dp(4));
+        container.addView(badge);
+
         TextView title = new TextView(this);
         title.setText("Welcome to Pocket AGY");
         title.setTextColor(Color.parseColor("#F8FAFC"));
-        title.setTextSize(24f);
-        title.setTypeface(null, Typeface.BOLD);
+        title.setTextSize(26f);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(10), 0, 0);
         container.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Unofficial local ARM64 host & workspace for " + getDeviceName());
+        subtitle.setText("Desktop-grade local ARM64 Hub, Swarms & Zero-PC phone control for " + getDeviceName());
         subtitle.setTextColor(Color.parseColor("#94A3B8"));
-        subtitle.setTextSize(14f);
+        subtitle.setTextSize(13.5f);
         subtitle.setGravity(Gravity.CENTER);
-        subtitle.setPadding(0, dp(6), 0, dp(20));
+        subtitle.setPadding(0, dp(6), 0, dp(16));
         container.addView(subtitle);
+
+        // Quickstart / Tools row on Onboarding
+        LinearLayout quickRow = makeChipRow();
+        Button tourBtn = makeChipBtn("🧭 60s Quickstart Tour", v -> quickstartTour.show(null));
+        Button previewSettingsBtn = makeChipBtn("⚙ Settings & Overlay", v -> openSettingsView());
+        quickRow.addView(tourBtn, chipLp(true));
+        quickRow.addView(previewSettingsBtn, chipLp(false));
+        LinearLayout.LayoutParams qrLp = (LinearLayout.LayoutParams) quickRow.getLayoutParams();
+        qrLp.bottomMargin = dp(14);
+        container.addView(quickRow);
 
         // Card 1: Engine Installation
         LinearLayout card1 = makeCard();
-        card1.addView(makeCardTitle("1. Local Agent Engine"));
-        card1.addView(makeCardDesc("Installs a lightweight Ubuntu ARM64 environment, ADB, and Antigravity CLI inside the app. No Termux or PC required."));
+        card1.addView(makeCardTitle("1. Local ARM64 Engine & Desktop Hub"));
+        card1.addView(makeCardDesc("Installs Ubuntu 24.04 ARM64, git, ADB, 6 Android Skills, and Antigravity CLI inside private storage (~35 MB). Zero PC or Termux needed."));
 
         setupProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         setupProgress.setMax(100);
@@ -346,7 +782,7 @@ public class MainActivity extends Activity {
 
         setupStatusText = new TextView(this);
         setupStatusText.setText("Ready to install (~35 MB)");
-        setupStatusText.setTextColor(Color.parseColor("#8AB4F8"));
+        setupStatusText.setTextColor(Color.parseColor("#A78BFA"));
         setupStatusText.setTextSize(12f);
         setupStatusText.setPadding(0, dp(6), 0, dp(10));
         card1.addView(setupStatusText);
@@ -359,7 +795,7 @@ public class MainActivity extends Activity {
         // Card 2: Google Account Sign-In
         LinearLayout card2 = makeCard();
         card2.addView(makeCardTitle("2. Sign in with Google"));
-        card2.addView(makeCardDesc("Opens Google Sign-In using your phone's browser so you can pick your existing Google account in one tap, then paste the code below."));
+        card2.addView(makeCardDesc("Opens Google Sign-In using your phone's browser so you can pick your existing account in one tap, then paste the code below."));
 
         cliLoginBtn = makePrimaryBtn("Sign in with Google");
         cliLoginBtn.setOnClickListener(v -> startCliLogin());
@@ -385,23 +821,22 @@ public class MainActivity extends Activity {
 
         // Card 3: Wireless ADB Tutorial (Optional)
         LinearLayout card3 = makeCard();
-        card3.addView(makeCardTitle("3. Phone Control (Wireless ADB) — Optional"));
+        card3.addView(makeCardTitle("3. Phone & DeX Control (Wireless ADB) — Optional"));
         card3.addView(makeCardDesc(
-            "Let Antigravity run commands directly on your phone without a PC:\n" +
-            "• Tap 'Open Developer Options' below.\n" +
-            "• Enable 'Wireless debugging' and tap 'Pair device with pairing code'.\n" +
-            "• Enter the pairing details in Settings anytime."
+            "Let Pocket AGY tap, type, capture screenshots, and automate Samsung DeX with zero PC:\n" +
+            "• Tap 'Start Wireless Pairing' below -> enable Wireless debugging -> Pair with code.\n" +
+            "• Pull down your notification shade and type the 6-digit code inline."
         ));
-        Button devBtn = makeSecondaryBtn("Open Developer Options");
+        Button devBtn = makeSecondaryBtn("Start Wireless Pairing");
         devBtn.setOnClickListener(v -> openDeveloperOptions());
         card3.addView(devBtn);
         container.addView(card3);
 
-        finishSetupBtn = makePrimaryBtn("Launch Workspace");
+        finishSetupBtn = makePrimaryBtn("Launch Desktop Hub Workspace");
         finishSetupBtn.setOnClickListener(v -> refreshMode());
         LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        fLp.topMargin = dp(16);
+        fLp.topMargin = dp(12);
         container.addView(finishSetupBtn, fLp);
 
         onboardingView.addView(container, new FrameLayout.LayoutParams(
@@ -470,7 +905,7 @@ public class MainActivity extends Activity {
 
         // Card 1: Device & Agent
         cardAgent = makeCard();
-        cardAgent.addView(makeCardTitle("Device & Agent"));
+        cardAgent.addView(makeCardTitle("Device, Workspace & Agent"));
 
         LinearLayout statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -489,6 +924,21 @@ public class MainActivity extends Activity {
         statusRow.addView(settingsAgentToggleBtn);
         cardAgent.addView(statusRow);
 
+        cardAgent.addView(makeFieldLabel("Workspace UI Engine"));
+        LinearLayout wsRow = makeChipRow();
+        wsModeHubBtn = makeChipBtn("⚡ Local Desktop Hub", v -> setWorkspaceModePref("hub"));
+        wsModeCloudBtn = makeChipBtn("☁ Cloud Web", v -> setWorkspaceModePref("cloud"));
+        wsRow.addView(wsModeHubBtn, chipLp(true));
+        wsRow.addView(wsModeCloudBtn, chipLp(false));
+        cardAgent.addView(wsRow);
+
+        settingsRemotePcSwitch = new Switch(this);
+        settingsRemotePcSwitch.setText("Keep PC Remote Access active in background");
+        settingsRemotePcSwitch.setTextColor(Color.parseColor("#CBD5E1"));
+        settingsRemotePcSwitch.setTextSize(13f);
+        settingsRemotePcSwitch.setPadding(0, dp(12), 0, dp(4));
+        cardAgent.addView(settingsRemotePcSwitch);
+
         cardAgent.addView(makeFieldLabel("Device Name (shown in Antigravity workspace)"));
         settingsNameInput = makeInput("Device Name");
         cardAgent.addView(settingsNameInput);
@@ -497,7 +947,7 @@ public class MainActivity extends Activity {
         settingsStopSwitch.setText("Stop agent when closing app (PC mode)");
         settingsStopSwitch.setTextColor(Color.parseColor("#CBD5E1"));
         settingsStopSwitch.setTextSize(13f);
-        settingsStopSwitch.setPadding(0, dp(14), 0, dp(10));
+        settingsStopSwitch.setPadding(0, dp(12), 0, dp(10));
         cardAgent.addView(settingsStopSwitch);
 
         Button saveDeviceBtn = makePrimaryBtn("Save & Restart Agent");
@@ -507,9 +957,12 @@ public class MainActivity extends Activity {
             prefs.edit()
                 .putString(KEY_DEVICE_NAME, newName)
                 .putBoolean(KEY_STOP_ON_EXIT, settingsStopSwitch.isChecked())
+                .putBoolean(DaemonService.KEY_ENABLE_REMOTE_PC, settingsRemotePcSwitch.isChecked())
                 .putString(KEY_ADB_PORT, settingsConnPort.getText().toString().trim())
                 .apply();
             updateDaemonUi(DaemonService.isRunning());
+            updateWorkspaceModeChip();
+            loadedHubUrl = null;
             stopDaemonService();
             handler.postDelayed(() -> {
                 startDaemonService();
@@ -615,7 +1068,7 @@ public class MainActivity extends Activity {
         cardOverlay.addView(settingsOverlayBadge);
 
         cardOverlay.addView(makeCardDesc(
-            "Displays spinning alternating color segments on the active screen (Phone or Samsung DeX) + a draggable Stop pill: blue while acting, amber while thinking, and pure white flash on screenshots."
+            "DPI-calibrated per-display glowing border (Phone or Samsung DeX) + safe-corner draggable Stop pill. Auto-suspends during screenshots/UI dumps and auto-pauses touch during automated taps."
         ));
 
         settingsGrantOverlayBtn = makeSecondaryBtn("Grant Overlay Permission");
@@ -637,7 +1090,7 @@ public class MainActivity extends Activity {
         colorBlueBtn = makeChipBtn("Blue", v -> setOverlayColor("#8AB4F8"));
         colorGreenBtn = makeChipBtn("Emerald", v -> setOverlayColor("#34D399"));
         colorAmberBtn = makeChipBtn("Amber", v -> setOverlayColor("#FBBF24"));
-        colorPurpleBtn = makeChipBtn("Purple", v -> setOverlayColor("#A78BFA"));
+        colorPurpleBtn = makeChipBtn("Violet", v -> setOverlayColor("#8B5CF6"));
         colorRow.addView(colorBlueBtn, chipLp(true));
         colorRow.addView(colorGreenBtn, chipLp(true));
         colorRow.addView(colorAmberBtn, chipLp(true));
@@ -676,7 +1129,7 @@ public class MainActivity extends Activity {
         cardOverlay.addView(settingsOverlayPillSwitch);
 
         settingsCaptureFlashSwitch = new Switch(this);
-        settingsCaptureFlashSwitch.setText("Flash white frame when taking screenshots");
+        settingsCaptureFlashSwitch.setText("Flash white frame after taking screenshots");
         settingsCaptureFlashSwitch.setTextColor(Color.parseColor("#CBD5E1"));
         settingsCaptureFlashSwitch.setTextSize(13f);
         settingsCaptureFlashSwitch.setPadding(0, dp(4), 0, dp(10));
@@ -685,16 +1138,15 @@ public class MainActivity extends Activity {
         cardOverlay.addView(settingsCaptureFlashSwitch);
 
         LinearLayout previewRow = makeChipRow();
-        Button previewOverlayBtn = makeChipBtn("Preview Frame (5s)", v -> {
+        Button previewOverlayBtn = makeChipBtn("Preview (5s)", v -> {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Grant overlay permission first.", Toast.LENGTH_SHORT).show();
                 openOverlayPermissionSettings();
                 return;
             }
             sendOverlayAction(DaemonService.ACTION_TEST_OVERLAY);
-            Toast.makeText(this, "Showing control frame on active displays...", Toast.LENGTH_SHORT).show();
         });
-        Button previewCaptureBtn = makeChipBtn("Test Screenshot Frame", v -> {
+        Button previewCaptureBtn = makeChipBtn("White Flash", v -> {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Grant overlay permission first.", Toast.LENGTH_SHORT).show();
                 openOverlayPermissionSettings();
@@ -702,8 +1154,10 @@ public class MainActivity extends Activity {
             }
             sendOverlayAction(DaemonService.ACTION_TEST_CAPTURE);
         });
+        Button demoShowcaseBtn = makeChipBtn("🎬 Demo (6s)", v -> triggerDemoShowcase());
         previewRow.addView(previewOverlayBtn, chipLp(true));
-        previewRow.addView(previewCaptureBtn, chipLp(false));
+        previewRow.addView(previewCaptureBtn, chipLp(true));
+        previewRow.addView(demoShowcaseBtn, chipLp(false));
         cardOverlay.addView(previewRow);
         content.addView(cardOverlay);
 
@@ -808,16 +1262,24 @@ public class MainActivity extends Activity {
         settingsAllowOutsideSwitch.setPadding(0, dp(6), 0, dp(10));
         cardPerms.addView(settingsAllowOutsideSwitch);
 
-        Button applyPermsBtn = makePrimaryBtn("Save & Sync Agent");
+        Button applyPermsBtn = makePrimaryBtn("Save & Sync Agent + 6 Skills");
         applyPermsBtn.setOnClickListener(v -> applyCliSettingsNow());
         cardPerms.addView(applyPermsBtn);
         content.addView(cardPerms);
 
-        // Card 5: Help & Account
+        // Card 5: Help, Quickstart & Account
         cardMore = makeCard();
-        cardMore.addView(makeCardTitle("Help & Account"));
+        cardMore.addView(makeCardTitle("Quickstart, Logs & Account"));
 
-        Button logsBtn = makeSecondaryBtn("View Agent Logs");
+        Button tourSettingsBtn = makeSecondaryBtn("🧭 Open Interactive Quickstart Tour");
+        tourSettingsBtn.setOnClickListener(v -> quickstartTour.show(null));
+        cardMore.addView(tourSettingsBtn);
+
+        Button openTermSettingsBtn = makeSecondaryBtn(">_ Open Built-in Command Runner");
+        openTermSettingsBtn.setOnClickListener(v -> terminalSheet.show());
+        cardMore.addView(openTermSettingsBtn);
+
+        Button logsBtn = makeSecondaryBtn("View Agent & Hub Logs");
         logsBtn.setOnClickListener(v -> showLogsDialog());
         cardMore.addView(logsBtn);
 
@@ -837,9 +1299,16 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
+    private void setWorkspaceModePref(String mode) {
+        prefs.edit().putString(DaemonService.KEY_WORKSPACE_MODE, mode).apply();
+        refreshOverlayAndCliUi();
+        updateWorkspaceModeChip();
+    }
+
     private void openSettingsView() {
         settingsNameInput.setText(getDeviceName());
         settingsStopSwitch.setChecked(prefs.getBoolean(KEY_STOP_ON_EXIT, true));
+        settingsRemotePcSwitch.setChecked(prefs.getBoolean(DaemonService.KEY_ENABLE_REMOTE_PC, true));
         String savedPort = prefs.getString(KEY_ADB_PORT, "5555").replaceAll("[^0-9]", "");
         if (savedPort.isEmpty() || savedPort.length() > 5) {
             savedPort = "5555";
@@ -853,6 +1322,7 @@ public class MainActivity extends Activity {
         checkAdbStatusAsync();
         startAdbDiscovery();
 
+        onboardingView.setVisibility(View.GONE);
         workspaceView.setVisibility(View.GONE);
         settingsView.setVisibility(View.VISIBLE);
     }
@@ -870,6 +1340,30 @@ public class MainActivity extends Activity {
         if (settingsView != null && settingsView.getVisibility() == View.VISIBLE) {
             refreshOverlayAndCliUi();
         }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_ESCAPE) {
+                if (swarmPanel != null && swarmPanel.isShowing()) { swarmPanel.dismiss(); return true; }
+                if (terminalSheet != null && terminalSheet.isShowing()) { terminalSheet.dismiss(); return true; }
+                if (settingsView != null && settingsView.getVisibility() == View.VISIBLE) { closeSettingsView(); return true; }
+            }
+            if (event.isCtrlPressed()) {
+                if (code == KeyEvent.KEYCODE_K) { showQuickCommandsDialog(); return true; }
+                if (code == KeyEvent.KEYCODE_M) { swarmPanel.show(); return true; }
+                if (code == KeyEvent.KEYCODE_T || code == KeyEvent.KEYCODE_GRAVE) { terminalSheet.show(); return true; }
+                if (code == KeyEvent.KEYCODE_R && webView != null) { webView.reload(); return true; }
+                if (code == KeyEvent.KEYCODE_COMMA) {
+                    if (settingsView.getVisibility() == View.VISIBLE) closeSettingsView();
+                    else openSettingsView();
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     private void selectSettingsTab(int tabIndex) {
@@ -1052,11 +1546,6 @@ public class MainActivity extends Activity {
         sendOverlayAction(DaemonService.ACTION_REFRESH_OVERLAY);
     }
 
-    private void setToolPermission(String perm) {
-        prefs.edit().putString(DaemonService.KEY_TOOL_PERMISSION, perm).apply();
-        refreshOverlayAndCliUi();
-    }
-
     private void applyPermissionPreset(boolean handsFree) {
         prefs.edit()
             .putString(DaemonService.KEY_TOOL_PERMISSION, handsFree ? "always-proceed" : "request-review")
@@ -1085,9 +1574,10 @@ public class MainActivity extends Activity {
                 EngineManager.syncCliSettings(this, toolPerm, agentMode, artifactPolicy, allowOutside);
                 EngineManager.writePhoneMemory(this, getDeviceName(), prefs.getString(KEY_ADB_PORT, "5555"));
                 EngineManager.installAdbOverlayWrapper(this);
+                EngineManager.installAndroidHelpers(this);
                 EngineManager.installAndroidSkills(this);
                 handler.post(() -> {
-                    Toast.makeText(this, "Settings & skills synced!", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Settings, helpers & 6 Android skills synced!", Toast.LENGTH_SHORT).show();
                     if (DaemonService.isRunning()) {
                         stopDaemonService();
                         handler.postDelayed(this::startDaemonService, 600);
@@ -1100,6 +1590,10 @@ public class MainActivity extends Activity {
     }
 
     private void refreshOverlayAndCliUi() {
+        boolean hubMode = isLocalHubMode();
+        styleChip(wsModeHubBtn, hubMode);
+        styleChip(wsModeCloudBtn, !hubMode);
+
         boolean canOverlay = Settings.canDrawOverlays(this);
         if (settingsOverlayBadge != null) {
             settingsOverlayBadge.setText(canOverlay
@@ -1116,11 +1610,11 @@ public class MainActivity extends Activity {
         styleChip(modeAlwaysBtn, "always".equals(mode));
         styleChip(modeOffBtn, "off".equals(mode));
 
-        String colorHex = prefs.getString(DaemonService.KEY_OVERLAY_COLOR, "#3B82F6");
+        String colorHex = prefs.getString(DaemonService.KEY_OVERLAY_COLOR, "#8B5CF6");
         styleChip(colorBlueBtn, "#3B82F6".equalsIgnoreCase(colorHex) || "#8AB4F8".equalsIgnoreCase(colorHex));
         styleChip(colorGreenBtn, "#34D399".equalsIgnoreCase(colorHex));
         styleChip(colorAmberBtn, "#FBBF24".equalsIgnoreCase(colorHex));
-        styleChip(colorPurpleBtn, "#A78BFA".equalsIgnoreCase(colorHex));
+        styleChip(colorPurpleBtn, "#8B5CF6".equalsIgnoreCase(colorHex) || "#A78BFA".equalsIgnoreCase(colorHex));
 
         int thick = prefs.getInt(DaemonService.KEY_OVERLAY_THICKNESS, 5);
         styleChip(thickThinBtn, thick <= 3);
@@ -1196,7 +1690,7 @@ public class MainActivity extends Activity {
         b.setPadding(dp(6), 0, dp(6), 0);
         b.setSingleLine(true);
         b.setTextColor(Color.parseColor("#E2E8F0"));
-        b.setBackground(pillDrawable("#1E293B", "#334155", 10));
+        b.setBackground(pillDrawable("#121218", "#26FFFFFF", 12));
         b.setOnClickListener(listener);
         return b;
     }
@@ -1217,12 +1711,20 @@ public class MainActivity extends Activity {
     private void closeSettingsView() {
         stopAdbDiscovery();
         settingsView.setVisibility(View.GONE);
-        workspaceView.setVisibility(View.VISIBLE);
+        boolean ready = EngineManager.isEngineInstalled(this) && EngineManager.isLoggedIn(this);
+        if (ready) {
+            workspaceView.setVisibility(View.VISIBLE);
+            loadActiveWorkspaceTarget();
+        } else {
+            onboardingView.setVisibility(View.VISIBLE);
+        }
     }
 
     private void refreshSettingsStatus() {
         boolean on = DaemonService.isRunning();
-        settingsAgentStatus.setText(on ? "Agent: ● Online (" + getDeviceName() + ")" : "Agent: ● Offline");
+        String suffix = (on && isLocalHubMode() && DaemonService.getCurrentHubUrl() != null)
+            ? " · Local Hub :4400" : "";
+        settingsAgentStatus.setText(on ? "Agent: ● Online (" + getDeviceName() + ")" + suffix : "Agent: ● Offline");
         settingsAgentStatus.setTextColor(Color.parseColor(on ? "#34D399" : "#94A3B8"));
         settingsAgentToggleBtn.setText(on ? "Stop" : "Start");
     }
@@ -1230,6 +1732,11 @@ public class MainActivity extends Activity {
     private void checkAdbStatusAsync() {
         settingsAdbBadge.setText("Checking self-ADB...");
         settingsAdbBadge.setTextColor(Color.parseColor("#94A3B8"));
+        if (!EngineManager.isEngineInstalled(this)) {
+            settingsAdbBadge.setText("Self-ADB: ● Install Local Engine first");
+            settingsAdbBadge.setTextColor(Color.parseColor("#FBBF24"));
+            return;
+        }
         new Thread(() -> {
             try {
                 String res = EngineManager.getAdbDevices(this);
@@ -1384,7 +1891,7 @@ public class MainActivity extends Activity {
                 handler.post(() -> {
                     installEngineBtn.setEnabled(true);
                     refreshOnboardingState();
-                    Toast.makeText(this, "Engine installed!", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Engine & 6 Android Skills installed!", Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
                 handler.post(() -> {
@@ -1485,7 +1992,7 @@ public class MainActivity extends Activity {
             sb.append("No daemon logs yet.");
         }
         new AlertDialog.Builder(this)
-            .setTitle("Agent Logs")
+            .setTitle("Agent & Local Hub Logs")
             .setMessage(sb.length() > 4000 ? sb.substring(sb.length() - 4000) : sb.toString())
             .setPositiveButton("OK", null)
             .show();
@@ -1525,7 +2032,7 @@ public class MainActivity extends Activity {
             Bundle extras = new Bundle();
             extras.putBinder("android.support.customtabs.extra.SESSION", null);
             i.putExtras(extras);
-            i.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#11161F"));
+            i.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#0A0A0A"));
             startActivity(i);
         } catch (Exception e) {
             Toast.makeText(this, "No browser available", Toast.LENGTH_SHORT).show();
@@ -1562,12 +2069,20 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String host = request.getUrl().getHost();
-                if (host != null && (host.endsWith("google.com") || host.endsWith("googleapis.com")
+                if (host != null && ("127.0.0.1".equals(host) || "localhost".equals(host)
+                        || host.endsWith("google.com") || host.endsWith("googleapis.com")
                         || host.endsWith("gstatic.com") || host.endsWith("googleusercontent.com"))) {
                     return false;
                 }
                 openInCustomTab(request.getUrl().toString());
                 return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                hideHubLoadingOverlay();
+                injectMobileDexCss(view);
             }
         });
 
@@ -1585,6 +2100,22 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+    }
+
+    private void injectMobileDexCss(WebView view) {
+        String js =
+            "(function(){" +
+            "  if(document.getElementById('pocket-agy-ux')) return;" +
+            "  var st = document.createElement('style');" +
+            "  st.id = 'pocket-agy-ux';" +
+            "  st.textContent = " +
+            "    'html, body { overscroll-behavior-y: contain; -webkit-tap-highlight-color: rgba(139,92,246,0.18); }' +" +
+            "    '::-webkit-scrollbar { width: 6px; height: 6px; }' +" +
+            "    '::-webkit-scrollbar-thumb { background: rgba(139,92,246,0.35); border-radius: 99px; }' +" +
+            "    '@media (max-width: 600px) { button, [role=\"button\"] { touch-action: manipulation; } }';" +
+            "  document.head.appendChild(st);" +
+            "})();";
+        view.evaluateJavascript(js, null);
     }
 
     private String getDeviceName() {
@@ -1670,10 +2201,10 @@ public class MainActivity extends Activity {
         b.setTextColor(Color.parseColor("#FFFFFF"));
         b.setBackground(pillDrawable("#121216", "#26FFFFFF", 99));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        lp.leftMargin = dp(8);
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        lp.leftMargin = dp(6);
         b.setLayoutParams(lp);
-        b.setPadding(dp(12), 0, dp(12), 0);
+        b.setPadding(dp(11), 0, dp(11), 0);
         return b;
     }
 
@@ -1710,16 +2241,25 @@ public class MainActivity extends Activity {
         if (brandTitleText != null) {
             brandTitleText.setVisibility(compact ? View.GONE : View.VISIBLE);
         }
+        if (railToggleBtn != null) {
+            railToggleBtn.setVisibility(compact ? View.GONE : View.VISIBLE);
+        }
+        if (dexLeftRail != null) {
+            dexLeftRail.setVisibility((!compact && dexRailVisible) ? View.VISIBLE : View.GONE);
+        }
+        if (phoneBottomDock != null) {
+            phoneBottomDock.setVisibility(compact ? View.VISIBLE : View.GONE);
+        }
         if (devicePillBtn != null) {
-            devicePillBtn.setMaxWidth(dp(compact ? 210 : 280));
+            devicePillBtn.setMaxWidth(dp(compact ? 155 : 260));
             LinearLayout.LayoutParams pillLp = (LinearLayout.LayoutParams) devicePillBtn.getLayoutParams();
-            pillLp.leftMargin = compact ? 0 : dp(12);
+            pillLp.leftMargin = compact ? 0 : dp(10);
             devicePillBtn.setLayoutParams(pillLp);
         }
         if (reloadHeaderBtn != null) {
             LinearLayout.LayoutParams rLp = (LinearLayout.LayoutParams) reloadHeaderBtn.getLayoutParams();
-            rLp.width = dp(38);
-            rLp.height = dp(compact ? 36 : 34);
+            rLp.width = dp(36);
+            rLp.height = dp(34);
             reloadHeaderBtn.setPadding(0, 0, 0, 0);
             reloadHeaderBtn.setLayoutParams(rLp);
         }
@@ -1728,8 +2268,8 @@ public class MainActivity extends Activity {
             if (compact) {
                 settingsHeaderBtn.setText("⚙");
                 settingsHeaderBtn.setTextSize(15f);
-                sLp.width = dp(38);
-                sLp.height = dp(36);
+                sLp.width = dp(36);
+                sLp.height = dp(34);
                 settingsHeaderBtn.setPadding(0, 0, 0, 0);
             } else {
                 settingsHeaderBtn.setText("⚙ Settings");
@@ -1788,7 +2328,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopAdbDiscovery();
+        if (swarmPanel != null) swarmPanel.dismiss();
+        if (terminalSheet != null) terminalSheet.dismiss();
         try { unregisterReceiver(statusReceiver); } catch (Exception ignored) {}
+        try { unregisterReceiver(hubReadyReceiver); } catch (Exception ignored) {}
         try { unregisterReceiver(pairingReceiver); } catch (Exception ignored) {}
         if (isFinishing() && prefs.getBoolean(KEY_STOP_ON_EXIT, true)) {
             stopDaemonService();

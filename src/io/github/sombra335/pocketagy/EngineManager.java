@@ -201,11 +201,11 @@ public class EngineManager {
         if (!rootHome.exists()) rootHome.mkdirs();
 
         if (!new File(rootfs, "usr/bin/curl").exists()) {
-            listener.onProgress(65, "Installing curl, certificates & ADB...");
+            listener.onProgress(65, "Installing curl, git, certificates & ADB...");
             String aptCmd =
                 "set -e; " +
                 "apt-get update -y; " +
-                "apt-get install -y --no-install-recommends curl ca-certificates openssl procps android-tools-adb; " +
+                "apt-get install -y --no-install-recommends curl ca-certificates openssl procps android-tools-adb git; " +
                 "update-ca-certificates --fresh || true; " +
                 "apt-get clean; rm -rf /var/lib/apt/lists/*";
             String aptOut = runProotAndCapture(ctx, aptCmd);
@@ -235,6 +235,7 @@ public class EngineManager {
 
         writePhoneMemory(ctx, getDefaultDeviceName(ctx), "5555");
         installAdbOverlayWrapper(ctx);
+        installAndroidHelpers(ctx);
         installAndroidSkills(ctx);
         listener.onProgress(100, "Engine ready!");
     }
@@ -246,48 +247,23 @@ public class EngineManager {
             "REAL_ADB=/usr/bin/adb\n" +
             "[ -x \"$REAL_ADB\" ] || REAL_ADB=$(command -v adb)\n" +
             "ARGS=\"$*\"\n" +
+            "PADDED=\" $* \"\n" +
             "DISPLAY_ID=0\n" +
-            "if printf '%s' \"$ARGS\" | grep -qE '(^|[[:space:]])(-d|--display)[[:space:]]+[0-9]+'; then\n" +
-            "  RAW_DID=$(printf '%s' \"$ARGS\" | sed -nE 's/.*(^|[[:space:]])(-d|--display)[[:space:]]+([0-9]+).*/\\3/p' | head -n1)\n" +
+            "# Extract display ID only from input/am/screencap flags (never adb -d USB flag)\n" +
+            "if printf '%s' \"$PADDED\" | grep -qE '(input|screencap|am[[:space:]]+start)[^;]*[[:space:]](-d|--display)[[:space:]]+[0-9]+'; then\n" +
+            "  RAW_DID=$(printf '%s' \"$PADDED\" | sed -nE 's/.*(input|screencap|am[[:space:]]+start)[^;]*[[:space:]](-d|--display)[[:space:]]+([0-9]+).*/\\3/p' | head -n1)\n" +
             "  if [ -n \"$RAW_DID\" ] && [ \"${#RAW_DID}\" -le 4 ]; then DISPLAY_ID=\"$RAW_DID\"; else DISPLAY_ID=-1; fi\n" +
             "fi\n" +
-            "case \"$ARGS\" in\n" +
-            "  *\"screencap\"*)\n" +
-            "    \"$REAL_ADB\" \"$@\"\n" +
-            "    RC=$?\n" +
-            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/capture?label=Capturing%20screen&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
-            "    exit $RC\n" +
-            "    ;;\n" +
-            "  *\"uiautomator\"*)\n" +
-            "    \"$REAL_ADB\" \"$@\"\n" +
-            "    RC=$?\n" +
-            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/capture?label=Reading%20UI&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
-            "    exit $RC\n" +
-            "    ;;\n" +
-            "  *\" shell \"*|*\" install\"*|*\" uninstall\"*|*\" push \"*|*\" pull \"*|*\" input \"*|*\" am \"*|*\" pm \"*)\n" +
-            "    LABEL=\"Thinking…\"\n" +
-            "    STATE=\"thinking\"\n" +
-            "    case \"$ARGS\" in\n" +
-            "      *\"input tap\"*) LABEL=\"Clicking…\"; STATE=\"acting\" ;;\n" +
-            "      *\"input swipe\"*) LABEL=\"Swiping…\"; STATE=\"acting\" ;;\n" +
-            "      *\"input text\"*|*\"input keyevent\"*) LABEL=\"Typing…\"; STATE=\"acting\" ;;\n" +
-            "      *\"am start\"*|*\"monkey\"*) LABEL=\"Opening app\"; STATE=\"acting\" ;;\n" +
-            "      *\"install\"*) LABEL=\"Installing app\"; STATE=\"acting\" ;;\n" +
-            "      *\"shell\"*) LABEL=\"Thinking…\"; STATE=\"thinking\" ;;\n" +
-            "    esac\n" +
-            "    ENC=$(printf '%s' \"$LABEL\" | sed 's/ /%20/g')\n" +
-            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/on?state=$STATE&label=$ENC&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
-            "    ;;\n" +
-            "esac\n" +
+            "# Enforce App Access Control allowlist before running\n" +
             "CONF=\"/root/.pocket-agy/app_access.conf\"\n" +
             "if [ -f \"$CONF\" ] && grep -q '^MODE=allowlist$' \"$CONF\"; then\n" +
             "  TARGET_PKG=\"\"\n" +
-            "  case \"$ARGS\" in\n" +
-            "    *\"monkey\"*\"-p \"*)\n" +
-            "      TARGET_PKG=$(printf '%s' \"$ARGS\" | sed -nE 's/.*-p[[:space:]]+([a-zA-Z0-9_\\.]+).*/\\1/p' | head -n1)\n" +
+            "  case \"$PADDED\" in\n" +
+            "    *\" monkey \"*\" -p \"*)\n" +
+            "      TARGET_PKG=$(printf '%s' \"$PADDED\" | sed -nE 's/.*[[:space:]]-p[[:space:]]+([a-zA-Z0-9_\\.]+).*/\\1/p' | head -n1)\n" +
             "      ;;\n" +
-            "    *\"am start\"*|*\"am force-stop\"*)\n" +
-            "      TARGET_PKG=$(printf '%s' \"$ARGS\" | sed -nE 's/.*(-n|force-stop)[[:space:]]+([a-zA-Z0-9_\\.]+).*/\\2/p' | head -n1)\n" +
+            "    *\" am start\"*|*\" am force-stop\"*)\n" +
+            "      TARGET_PKG=$(printf '%s' \"$PADDED\" | sed -nE 's/.*(-n|force-stop)[[:space:]]+([a-zA-Z0-9_\\.]+).*/\\2/p' | head -n1)\n" +
             "      ;;\n" +
             "  esac\n" +
             "  if [ -n \"$TARGET_PKG\" ] && [ \"$TARGET_PKG\" != \"io.github.sombra335.pocketagy\" ]; then\n" +
@@ -297,9 +273,97 @@ public class EngineManager {
             "    fi\n" +
             "  fi\n" +
             "fi\n" +
+            "case \"$PADDED\" in\n" +
+            "  *\"screencap\"*)\n" +
+            "    # Suspend overlay before screencap so screenshot is 100% clean\n" +
+            "    curl -fsS --max-time 0.35 \"http://127.0.0.1:18765/overlay/suspend?ms=4000\" >/dev/null 2>&1 || true\n" +
+            "    sleep 0.08\n" +
+            "    \"$REAL_ADB\" \"$@\"\n" +
+            "    RC=$?\n" +
+            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/capture?label=Capturing%20screen&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
+            "    exit $RC\n" +
+            "    ;;\n" +
+            "  *\"uiautomator\"*)\n" +
+            "    # Suspend overlay & pause 60fps animators so uiautomator dump never hangs on waitForIdle()\n" +
+            "    curl -fsS --max-time 0.35 \"http://127.0.0.1:18765/overlay/suspend?ms=6000\" >/dev/null 2>&1 || true\n" +
+            "    sleep 0.08\n" +
+            "    \"$REAL_ADB\" \"$@\"\n" +
+            "    RC=$?\n" +
+            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/capture?label=Reading%20UI&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
+            "    exit $RC\n" +
+            "    ;;\n" +
+            "  *\" shell \"*|*\" install \"*|*\" uninstall \"*|*\" push \"*|*\" pull \"*|*\" input \"*|*\" am \"*|*\" pm \"*)\n" +
+            "    LABEL=\"Thinking…\"\n" +
+            "    STATE=\"thinking\"\n" +
+            "    NEED_TOUCH_PAUSE=0\n" +
+            "    case \"$PADDED\" in\n" +
+            "      *\" input tap \"*|*\" tap \"*) LABEL=\"Clicking…\"; STATE=\"acting\"; NEED_TOUCH_PAUSE=1 ;;\n" +
+            "      *\" input swipe \"*|*\" swipe \"*) LABEL=\"Swiping…\"; STATE=\"acting\"; NEED_TOUCH_PAUSE=1 ;;\n" +
+            "      *\" input text \"*|*\" input keyevent \"*) LABEL=\"Typing…\"; STATE=\"acting\" ;;\n" +
+            "      *\" am start\"*|*\" monkey \"*) LABEL=\"Opening app\"; STATE=\"acting\" ;;\n" +
+            "      *\" install \"*) LABEL=\"Installing app\"; STATE=\"acting\" ;;\n" +
+            "      *\" shell \"*) LABEL=\"Running command\"; STATE=\"thinking\" ;;\n" +
+            "    esac\n" +
+            "    if [ \"$NEED_TOUCH_PAUSE\" = \"1\" ]; then\n" +
+            "      # Make floating Stop pill touch-transparent briefly so automated taps never hit it\n" +
+            "      curl -fsS --max-time 0.25 \"http://127.0.0.1:18765/overlay/touchpause?ms=700\" >/dev/null 2>&1 || true\n" +
+            "    fi\n" +
+            "    ENC=$(printf '%s' \"$LABEL\" | sed 's/ /%20/g')\n" +
+            "    curl -fsS --max-time 1 \"http://127.0.0.1:18765/overlay/on?state=$STATE&label=$ENC&display=$DISPLAY_ID\" >/dev/null 2>&1 &\n" +
+            "    ;;\n" +
+            "esac\n" +
             "exec \"$REAL_ADB\" \"$@\"\n";
         writeText(wrapper, script);
         wrapper.setExecutable(true, false);
+    }
+
+    /**
+     * Installs high-reliability Android touch/text helpers inside proot:
+     * - pocket-type: escapes spaces/quotes & safely types text via ADB
+     * - pocket-tap-text: dumps uiautomator XML, finds exact element bounds, and taps its center
+     */
+    public static void installAndroidHelpers(Context ctx) throws Exception {
+        File typeHelper = new File(getRootfsDir(ctx), "usr/local/bin/pocket-type");
+        String typeScript =
+            "#!/bin/bash\n" +
+            "set -e\n" +
+            "TEXT=\"$1\"\n" +
+            "DISPLAY_ID=\"${2:-0}\"\n" +
+            "if [ -z \"$TEXT\" ]; then echo \"Usage: pocket-type <text> [displayId]\" >&2; exit 1; fi\n" +
+            "ESC=$(printf '%s' \"$TEXT\" | sed -e 's/ /%s/g' -e 's/[\"'\''&|;<>()$`\\\\]/\\\\&/g')\n" +
+            "if [ \"$DISPLAY_ID\" != \"0\" ]; then\n" +
+            "  adb shell input -d \"$DISPLAY_ID\" text \"$ESC\"\n" +
+            "else\n" +
+            "  adb shell input text \"$ESC\"\n" +
+            "fi\n";
+        writeText(typeHelper, typeScript);
+        typeHelper.setExecutable(true, false);
+
+        File tapHelper = new File(getRootfsDir(ctx), "usr/local/bin/pocket-tap-text");
+        String tapScript =
+            "#!/bin/bash\n" +
+            "set -e\n" +
+            "QUERY=\"$1\"\n" +
+            "DISPLAY_ID=\"${2:-0}\"\n" +
+            "if [ -z \"$QUERY\" ]; then echo \"Usage: pocket-tap-text <text-or-desc> [displayId]\" >&2; exit 1; fi\n" +
+            "adb shell uiautomator dump /data/local/tmp/pocket_ui.xml >/dev/null\n" +
+            "XML=$(adb shell cat /data/local/tmp/pocket_ui.xml)\n" +
+            "COORDS=$(printf '%s' \"$XML\" | tr '>' '\\n' | grep -iF \"$QUERY\" | sed -nE 's/.*bounds=\"\\[([0-9]+),([0-9]+)\\]\\[([0-9]+),([0-9]+)\\]\".*/\\1 \\2 \\3 \\4/p' | head -n1)\n" +
+            "if [ -z \"$COORDS\" ]; then\n" +
+            "  echo \"Element not found: $QUERY\" >&2\n" +
+            "  exit 1\n" +
+            "fi\n" +
+            "read -r X1 Y1 X2 Y2 <<< \"$COORDS\"\n" +
+            "CX=$(( (X1 + X2) / 2 ))\n" +
+            "CY=$(( (Y1 + Y2) / 2 ))\n" +
+            "echo \"Tapping '$QUERY' at ($CX, $CY) on display $DISPLAY_ID\"\n" +
+            "if [ \"$DISPLAY_ID\" != \"0\" ]; then\n" +
+            "  adb shell input -d \"$DISPLAY_ID\" tap \"$CX\" \"$CY\"\n" +
+            "else\n" +
+            "  adb shell input tap \"$CX\" \"$CY\"\n" +
+            "fi\n";
+        writeText(tapHelper, tapScript);
+        tapHelper.setExecutable(true, false);
     }
 
     public static void installAndroidSkills(Context ctx) throws Exception {
@@ -308,17 +372,20 @@ public class EngineManager {
         String phoneControlSkill =
             "---\n" +
             "name: android-phone-control\n" +
-            "description: Automate Android UI, inspect screens, tap exact UI elements, manage apps, read notifications, and route commands between Phone and Samsung DeX displays via self-ADB.\n" +
+            "description: Automate Android UI, inspect screens, tap exact UI elements with pocket-tap-text, type safely with pocket-type, manage apps, read notifications, and route commands between Phone and Samsung DeX displays via self-ADB.\n" +
             "---\n\n" +
             "# Android Phone & DeX UI Control\n\n" +
             "## 1. Exact UI Element Tapping (Never Guess Coordinates)\n" +
-            "1. Dump UI hierarchy:\n" +
-            "   `adb shell uiautomator dump /data/local/tmp/ui.xml && adb shell cat /data/local/tmp/ui.xml`\n" +
-            "2. Parse `bounds=\"[x1,y1][x2,y2]\"` for the matching `text` or `content-desc`, compute center `((x1+x2)/2, (y1+y2)/2)`, then tap:\n" +
-            "   `adb shell input tap <cx> <cy>`\n" +
-            "3. For visual verification, capture a screenshot (`adb shell screencap -p /data/local/tmp/s.png && adb pull /data/local/tmp/s.png /tmp/s.png`).\n\n" +
+            "- Fast 1-command tap by text or content-desc:\n" +
+            "  `pocket-tap-text \"Search\"` (or `pocket-tap-text \"Send\" 7` for DeX display 7)\n" +
+            "- Or manually inspect the full UI hierarchy (overlay auto-suspends cleanly during dump):\n" +
+            "  `adb shell uiautomator dump /data/local/tmp/ui.xml && adb shell cat /data/local/tmp/ui.xml`\n" +
+            "- Safe text entry (handles spaces & special chars):\n" +
+            "  `pocket-type \"Hello from Pocket AGY\"`\n" +
+            "- Clean visual verification (overlay auto-hides before capture and flashes white after):\n" +
+            "  `adb shell screencap -p /data/local/tmp/s.png && adb pull /data/local/tmp/s.png /tmp/s.png`\n\n" +
             "## 2. Multi-Display / Samsung DeX Routing\n" +
-            "- Find logical display IDs (`displayId=0` phone, `displayId=7` etc. for DeX):\n" +
+            "- Find logical display IDs (`displayId=0` phone, external DeX display ID):\n" +
             "  `adb shell dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo|app [0-9]+ x [0-9]+'`\n" +
             "- Find physical SurfaceFlinger display IDs for `screencap -d <physId>`:\n" +
             "  `adb shell dumpsys SurfaceFlinger --display-id`\n" +
@@ -333,16 +400,17 @@ public class EngineManager {
         String mediaSystemSkill =
             "---\n" +
             "name: android-media-and-system\n" +
-            "description: Control Android media playback, volume, screen brightness, Wi-Fi/Mobile Data/Bluetooth toggles, battery/thermal status, and power/lockscreen keys.\n" +
+            "description: Control Android media playback, volume, screen brightness, Wi-Fi/Mobile Data/Bluetooth toggles, Do Not Disturb, battery/thermal status, and power/navigation keys.\n" +
             "---\n\n" +
             "# Android Media, Audio, Radios & System\n\n" +
             "## Media Playback\n" +
             "- Play/Pause: `adb shell input keyevent KEYCODE_MEDIA_PLAY_PAUSE`\n" +
             "- Next / Previous: `adb shell input keyevent KEYCODE_MEDIA_NEXT` / `KEYCODE_MEDIA_PREVIOUS`\n" +
             "- Inspect active media session: `adb shell dumpsys media_session | head -n 40`\n\n" +
-            "## Volume & Brightness\n" +
+            "## Volume, DND & Brightness\n" +
             "- Volume Up/Down/Mute: `adb shell input keyevent KEYCODE_VOLUME_UP|KEYCODE_VOLUME_DOWN|KEYCODE_VOLUME_MUTE`\n" +
             "- Set media volume (0-15): `adb shell cmd media_session volume --stream 3 --set 8`\n" +
+            "- Do Not Disturb: `adb shell cmd notification set_dnd on|off|priority`\n" +
             "- Brightness (0-255): `adb shell settings put system screen_brightness 140`\n" +
             "- Auto-brightness (0=off, 1=on): `adb shell settings put system screen_brightness_mode 1`\n\n" +
             "## Radios & Diagnostics\n" +
@@ -355,24 +423,78 @@ public class EngineManager {
         String appsFilesSkill =
             "---\n" +
             "name: android-apps-and-files\n" +
-            "description: Trigger useful Android intents (alarms, timers, URLs, dialer, share, camera, settings panels) and manage user files in /sdcard/Download or /sdcard/DCIM.\n" +
+            "description: Trigger Android intents (alarms, timers, URLs, maps, dialer, share, camera, settings panels) and manage shared user files in /root/shared (/sdcard/PocketAGY) and /sdcard.\n" +
             "---\n\n" +
             "# Android Useful Activities, Intents & Files\n\n" +
             "## Useful Android Intents (`am start`)\n" +
             "- **Open URL in browser:** `adb shell am start -a android.intent.action.VIEW -d \"https://example.com\"`\n" +
+            "- **Open Maps / Navigation:** `adb shell am start -a android.intent.action.VIEW -d \"geo:0,0?q=coffee+near+me\"`\n" +
             "- **Set Alarm (e.g. 07:30):** `adb shell am start -a android.intent.action.SET_ALARM --ei android.intent.extra.alarm.HOUR 7 --ei android.intent.extra.alarm.MINUTES 30 --es android.intent.extra.alarm.MESSAGE \"Wake up\" --ez android.intent.extra.alarm.SKIP_UI true`\n" +
             "- **Start Timer (e.g. 300s):** `adb shell am start -a android.intent.action.SET_TIMER --ei android.intent.extra.alarm.LENGTH 300 --ez android.intent.extra.alarm.SKIP_UI true`\n" +
             "- **Open Dialer with number:** `adb shell am start -a android.intent.action.DIAL -d \"tel:+123456789\"`\n" +
             "- **Open Settings panels:** `adb shell am start -a android.settings.WIFI_SETTINGS` (or `BLUETOOTH_SETTINGS`, `APPLICATION_DEVELOPMENT_SETTINGS`, `SOUND_SETTINGS`)\n" +
             "- **Open Camera:** `adb shell am start -a android.media.action.STILL_IMAGE_CAMERA`\n\n" +
-            "## User Storage (`/sdcard`)\n" +
-            "- List downloads/photos: `adb shell ls -lh /sdcard/Download /sdcard/DCIM/Camera`\n" +
-            "- Pull file to workspace: `adb pull /sdcard/Download/file.pdf /tmp/file.pdf`\n" +
-            "- Push file to phone: `adb push /tmp/out.txt /sdcard/Download/out.txt`\n";
+            "## Shared Storage (`/root/shared` <-> `/sdcard/PocketAGY`)\n" +
+            "- Save generated reports, scripts, or screenshots directly to `/root/shared/` so the user can open them in Samsung My Files immediately.\n" +
+            "- Inspect user storage: `ls -lh /sdcard/Download /sdcard/DCIM/Camera`\n";
+
+        String dexWorkspaceSkill =
+            "---\n" +
+            "name: android-dex-workspace\n" +
+            "description: Operate Samsung DeX and Android Desktop Mode displays, launch desktop windows onto DeX, route input independently from the phone screen, and keep dual-screen ergonomics intact.\n" +
+            "---\n\n" +
+            "# Samsung DeX & Multi-Display Workspace\n\n" +
+            "## 1. Detect Active DeX Display\n" +
+            "- Logical display IDs (for `am start --display <id>` and `input -d <id>`):\n" +
+            "  `adb shell dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo|app [0-9]+ x [0-9]+'`\n" +
+            "- SurfaceFlinger physical IDs (for `screencap -d <physId>`):\n" +
+            "  `adb shell dumpsys SurfaceFlinger --display-id`\n\n" +
+            "## 2. Launch & Control Apps on DeX\n" +
+            "- Launch an app directly onto DeX without touching the phone screen:\n" +
+            "  `adb shell am start --display <dexId> -n <pkg>/<activity>`\n" +
+            "- Send taps, swipes, and text strictly to DeX:\n" +
+            "  `pocket-tap-text \"Settings\" <dexId>` or `pocket-type \"hello\" <dexId>`\n" +
+            "- Capture only the DeX monitor:\n" +
+            "  `adb shell screencap -d <physId> -p /data/local/tmp/dex.png && adb pull /data/local/tmp/dex.png /root/shared/dex.png`\n\n" +
+            "## 3. Golden Rules\n" +
+            "- Default to Phone (`displayId=0`) unless the user explicitly asks to act on DeX.\n" +
+            "- Never alter `accelerometer_rotation` or display density overrides.\n";
+
+        String commandRunnerSkill =
+            "---\n" +
+            "name: android-command-runner\n" +
+            "description: Run ARM64 Linux shell commands, git workflows, Python/shell scripts, local web servers, and self-ADB pipelines cleanly inside Pocket AGY's Ubuntu proot environment.\n" +
+            "---\n\n" +
+            "# On-Device ARM64 Linux Command Runner\n\n" +
+            "## Environment Rules\n" +
+            "- You are inside Ubuntu 24.04 ARM64 `proot` (`HOME=/root`, `TMPDIR=/tmp`, shared folder `/root/shared`).\n" +
+            "- No `systemd`/`systemctl` inside `proot`; run daemons directly in background with logs in `/tmp/`.\n" +
+            "- Install extra dev packages anytime with `apt-get update && apt-get install -y <pkg>` (e.g. `python3`, `jq`, `ripgrep`, `openssh-client`).\n\n" +
+            "## Fast Diagnostic Pipelines\n" +
+            "- Device health: `free -h; df -h / /root/shared; adb shell dumpsys battery | grep -E 'level|temperature|status'`\n" +
+            "- Network & ports: `ss -tlnp 2>/dev/null || cat /proc/net/tcp`\n" +
+            "- Local Git workspaces: clone projects under `/root/projects/` or `/root/shared/projects/` so files persist cleanly.\n";
+
+        String agentSwarmsSkill =
+            "---\n" +
+            "name: android-agent-swarms\n" +
+            "description: Coordinate multi-agent swarms (/teamwork, parallel subagents, and ConversationService automation) on Android while respecting mobile RAM, battery, and single-screen UI contention.\n" +
+            "---\n\n" +
+            "# Android Multi-Agent Swarms\n\n" +
+            "## 1. Split Work by Role (Avoid Screen Contention)\n" +
+            "- **Rule of One UI Operator:** Only ONE subagent should control the Android touchscreen (`adb shell input` / `uiautomator`) at a time so taps never collide.\n" +
+            "- Run **Research**, **Code/Build**, and **Docs/Review** subagents in parallel while at most one subagent drives phone/DeX UI.\n" +
+            "- Keep concurrent active subagents to **2–4** on mobile to preserve RAM and thermals.\n\n" +
+            "## 2. Shared Handoff Workspace\n" +
+            "- Exchange artifacts, logs, and screenshots between agents via `/tmp/swarm/` or `/root/shared/`.\n" +
+            "- When managing separate long-lived conversations programmatically, use `ConversationService` (`ListConversations`, `CreateConversation`, `GetConversation`) against `$ANTIGRAVITY_LS_ADDRESS`.\n";
 
         writeText(new File(skillsRoot, "android-phone-control/SKILL.md"), phoneControlSkill);
         writeText(new File(skillsRoot, "android-media-and-system/SKILL.md"), mediaSystemSkill);
         writeText(new File(skillsRoot, "android-apps-and-files/SKILL.md"), appsFilesSkill);
+        writeText(new File(skillsRoot, "android-dex-workspace/SKILL.md"), dexWorkspaceSkill);
+        writeText(new File(skillsRoot, "android-command-runner/SKILL.md"), commandRunnerSkill);
+        writeText(new File(skillsRoot, "android-agent-swarms/SKILL.md"), agentSwarmsSkill);
     }
 
     public static void syncCliSettings(
@@ -422,7 +544,7 @@ public class EngineManager {
         boolean isSamsung = "samsung".equalsIgnoreCase(mfg);
 
         StringBuilder md = new StringBuilder();
-        md.append("# Android Phone Runtime Identity & Control\n\n");
+        md.append("# Android Phone Runtime Identity & Control (Pocket AGY v2.0)\n\n");
         md.append("## Device & Environment\n");
         md.append("- You are running **directly on this Android phone** inside a standalone Ubuntu 24.04 ARM64 `proot` environment hosted by the Pocket AGY Android app.\n");
         md.append("- **Device Name:** `").append(safeName).append("`\n");
@@ -431,44 +553,33 @@ public class EngineManager {
         md.append("- **Container Notes:** No `systemd`/`systemctl` inside `proot`; `TMPDIR=/tmp`; works on both Wi-Fi and Mobile Data.\n\n");
 
         md.append("## Full Phone Access via Local Self-ADB\n");
-        md.append("You have direct shell/UI control over this phone via `adb` (already installed in this environment).\n");
+        md.append("You have direct shell/UI control over this phone via `adb` and helper commands `pocket-tap-text` and `pocket-type`.\n");
         md.append("- **Default Target:** `127.0.0.1:").append(safePort).append("` (fallback `127.0.0.1:5555`).\n");
         md.append("- **Before running ADB commands:** Check `adb devices`. If disconnected, run `adb connect 127.0.0.1:").append(safePort).append("` (or `adb connect 127.0.0.1:5555`). Always target the connected loopback device with `adb -s 127.0.0.1:<port> ...` if more than one entry appears.\n\n");
 
-        md.append("## Common Phone Control Commands\n");
-        md.append("- **Apps & Activities:**\n");
-        md.append("  - List installed user apps: `adb shell pm list packages --user 0`\n");
-        md.append("  - Launch app: `adb shell monkey -p <pkg> -c android.intent.category.LAUNCHER 1` or `adb shell am start -n <pkg>/<activity>`\n");
-        md.append("  - Stop app: `adb shell am force-stop <pkg>`\n");
-        md.append("- **System & Settings:**\n");
-        md.append("  - Read/write settings: `adb shell settings get|put system|secure|global <key> [value]`\n");
-        md.append("  - Hardware/state info: `adb shell dumpsys battery`, `adb shell dumpsys wifi`, `adb shell dumpsys notification --noredact`, `adb shell dumpsys audio`\n");
-        md.append("  - Toggle radios: `adb shell svc wifi enable|disable`, `adb shell svc data enable|disable`, `adb shell svc bluetooth enable|disable`\n");
-        md.append("- **Screen & UI Automation:**\n");
-        md.append("  - Screenshot: `adb shell screencap -p /data/local/tmp/screen.png && adb pull /data/local/tmp/screen.png /tmp/screen.png`\n");
-        md.append("  - Inspect UI tree: `adb shell uiautomator dump /data/local/tmp/ui.xml && adb shell cat /data/local/tmp/ui.xml`\n");
-        md.append("  - Input actions: `adb shell input tap X Y`, `adb shell input swipe X1 Y1 X2 Y2 MS`, `adb shell input text \"...\"`, `adb shell input keyevent KEYCODE_HOME|KEYCODE_BACK|KEYCODE_WAKEUP`\n");
+        md.append("## Fast Reliable UI & System Commands\n");
+        md.append("- **Tap UI element by text/content-desc:** `pocket-tap-text \"Search\"` (optional 2nd arg: DeX display ID)\n");
+        md.append("- **Type text safely (handles spaces/special chars):** `pocket-type \"hello world\"`\n");
+        md.append("- **Screenshot (overlay auto-suspends cleanly):** `adb shell screencap -p /data/local/tmp/screen.png && adb pull /data/local/tmp/screen.png /tmp/screen.png`\n");
+        md.append("- **Inspect UI tree (overlay auto-suspends cleanly):** `adb shell uiautomator dump /data/local/tmp/ui.xml && adb shell cat /data/local/tmp/ui.xml`\n");
+        md.append("- **Apps:** `adb shell pm list packages --user 0`, `adb shell monkey -p <pkg> -c android.intent.category.LAUNCHER 1`, `adb shell am force-stop <pkg>`\n");
         md.append("- **Multi-Display / Default Phone Screen Rule:**\n");
-        md.append("  - **Always use the phone screen (`displayId=0`) to put/render UI and run interactions by default**, unless the user explicitly asks to use Samsung DeX.\n");
+        md.append("  - **Always use the phone screen (`displayId=0`) by default**, unless the user explicitly asks to use Samsung DeX.\n");
         md.append("  - **Never change `accelerometer_rotation`** or force auto-rotate when taking control.\n");
-        md.append("  - Logical display IDs (for `input -d <id>` and `am start --display <id>`): `adb shell dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo'`\n");
-        md.append("  - Physical SurfaceFlinger display IDs (for `screencap -d <id> -p ...`): `adb shell dumpsys SurfaceFlinger --display-id`\n");
-        md.append("- **Common Shared Folder (`/sdcard/PocketAGY`):**\n");
-        md.append("  - Save files you want the user to easily access in `/root/shared` (directly mapped to `/sdcard/PocketAGY` on phone storage).\n");
-        md.append("  - Inspect/transfer other user files via `adb shell ls /sdcard`, `adb pull /sdcard/... /tmp/...`, `adb push /tmp/... /sdcard/...`\n\n");
+        md.append("- **Shared Folder (`/sdcard/PocketAGY`):** Save user-accessible files in `/root/shared` (directly mapped to `/sdcard/PocketAGY`).\n\n");
 
         if (isSamsung) {
             md.append("## Samsung One UI Rule\n");
             md.append("- Always pass `--user 0` when installing or uninstalling packages (`adb install --user 0 -r ...`, `adb shell pm uninstall --user 0 ...`) so apps are never duplicated into Samsung Dual Messenger (`user 95`).\n\n");
         }
 
-        md.append("## Screen Control Frame Overlay\n");
-        md.append("- Running interactive `adb` phone control commands automatically lights up the **Pocket AGY** border **only on the controlled screen** (`display=0` phone or DeX display ID): blue with moving stripes while clicking/acting, amber while thinking/idle, and a cyan/white blink on `screencap` or `uiautomator` reads.\n");
-        md.append("- You can also manually control it via `http://127.0.0.1:18765/overlay/on?state=acting&label=Working&display=0`, `/overlay/thinking?label=Thinking&display=0`, `/overlay/capture?label=Reading&display=0`, and `/overlay/off`.\n\n");
+        md.append("## Built-in Android Skills\n");
+        md.append("Six Android skills are pre-installed in `~/.gemini/config/skills/`: `android-phone-control`, `android-media-and-system`, `android-apps-and-files`, `android-dex-workspace`, `android-command-runner`, and `android-agent-swarms`.\n\n");
 
-        md.append("## Connectivity & Recovery Notes\n");
-        md.append("- Android's Wireless Debugging turns off when Wi-Fi disconnects, whereas `adb tcpip 5555` persists on Mobile Data until the phone reboots.\n");
-        md.append("- If `adb devices` is empty or `unauthorized`, inform the user to reconnect or pair in the Pocket AGY app under **Settings -> ADB & Files**.\n");
+        md.append("## Screen Control Frame Overlay\n");
+        md.append("- Running interactive `adb` commands automatically lights up the **Pocket AGY** perimeter border on the controlled screen (`display=0` phone or DeX display ID), auto-suspends cleanly during `screencap`/`uiautomator`, auto-pauses pill touch during `input tap/swipe`, and flashes pure white after capture.\n");
+        md.append("- Manual endpoints: `http://127.0.0.1:18765/overlay/on?state=acting&label=Working&display=0`, `/overlay/thinking`, `/overlay/capture`, `/overlay/suspend`, and `/overlay/off`.\n\n");
+
         android.content.SharedPreferences p = ctx.getSharedPreferences(DaemonService.PREFS_NAME, Context.MODE_PRIVATE);
         if (p.getBoolean("restrict_apps", false)) {
             md.append("- **App Access Control is ACTIVE**: Only interact with packages listed in `/root/.pocket-agy/app_access.conf`.\n");
@@ -607,7 +718,6 @@ public class EngineManager {
                 long size = parseOctal(header, 124, 12);
                 String linkName = parseString(header, 157, 100);
 
-                // USTAR prefix
                 String prefix = parseString(header, 345, 155);
                 if (!prefix.isEmpty()) {
                     if (prefix.startsWith("./")) prefix = prefix.substring(2);
@@ -650,7 +760,7 @@ public class EngineManager {
                         if ((mode & 0111) != 0) {
                             target.setExecutable(true, false);
                         }
-                        size = 0; // already consumed
+                        size = 0;
                     }
                 }
 
@@ -659,7 +769,6 @@ public class EngineManager {
                 }
                 long pad = (512 - (size % 512)) % 512;
                 if (type == '0' || type == 0) {
-                    // For regular files, we consumed 'size' bytes, so compute pad from original size
                     long origSize = parseOctal(header, 124, 12);
                     pad = (512 - (origSize % 512)) % 512;
                 }
