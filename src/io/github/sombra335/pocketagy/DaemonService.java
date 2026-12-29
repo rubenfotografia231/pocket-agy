@@ -233,17 +233,29 @@ public class DaemonService extends Service {
     }
 
     private void handleOverlayRequest(String reqLine) {
-        if (overlayManager == null) return;
-        String mode = getPrefs().getString(KEY_OVERLAY_MODE, "auto");
-        if ("off".equals(mode)) {
-            overlayManager.hide();
-            return;
-        }
         String path = reqLine;
         int sp1 = reqLine.indexOf(' ');
         if (sp1 > 0) {
             int sp2 = reqLine.indexOf(' ', sp1 + 1);
             path = sp2 > sp1 ? reqLine.substring(sp1 + 1, sp2) : reqLine.substring(sp1 + 1);
+        }
+        // Handle native xdg-open / browser launch requests (e.g. "Continue with Google" in agy --hub)
+        if (path.startsWith("/open")) {
+            String targetUrl = parseStringQueryParam(path, "url", "");
+            if (targetUrl.startsWith("https://") || targetUrl.startsWith("http://")) {
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(targetUrl));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Exception ignored) {}
+            }
+            return;
+        }
+        if (overlayManager == null) return;
+        String mode = getPrefs().getString(KEY_OVERLAY_MODE, "auto");
+        if ("off".equals(mode)) {
+            overlayManager.hide();
+            return;
         }
         if (path.startsWith("/overlay/off")) {
             if ("auto".equals(mode)) {

@@ -22,6 +22,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.os.PowerManager;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
@@ -29,12 +30,14 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Base64;
 import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -51,12 +54,16 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
@@ -82,18 +89,28 @@ public class MainActivity extends Activity {
     private TextView hubLoadingTitle;
     private TextView hubLoadingSub;
 
-    // Header & Adaptive Chrome (Phone Bottom Dock + DeX Left Rail)
+    // Header & Adaptive Chrome (Clean single-row Top Bar + Phone Bottom Dock — no left sidebar clutter)
     private TextView brandTitleText;
     private TextView devicePillBtn;
     private Button modeSwitchPillBtn;
-    private Button railToggleBtn;
+    private TextView usagePillBtn;
+    private Button pasteHeaderBtn;
+    private Button filesHeaderBtn;
+    private Button swarmsHeaderBtn;
+    private Button termHeaderBtn;
     private Button reloadHeaderBtn;
     private Button settingsHeaderBtn;
-    private LinearLayout dexLeftRail;
     private LinearLayout phoneBottomDock;
-    private boolean dexRailVisible = true;
     private LinearLayout onboardingContainer;
     private LinearLayout settingsContent;
+    private String lastUsageDetails = "Tap Refresh to fetch 5h and 7d quota from agy usage.";
+    private final Runnable usagePollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            fetchUsageAsync(false);
+            handler.postDelayed(this, 180_000L);
+        }
+    };
 
     // Native v2.0 helpers
     private SwarmPanelHelper swarmPanel;
@@ -316,6 +333,8 @@ public class MainActivity extends Activity {
             updateDaemonUi(DaemonService.isRunning());
             startDaemonService();
             loadActiveWorkspaceTarget();
+            handler.removeCallbacks(usagePollRunnable);
+            handler.postDelayed(usagePollRunnable, 1500);
             if (!prefs.getBoolean(KEY_SEEN_TOUR, false)) {
                 prefs.edit().putBoolean(KEY_SEEN_TOUR, true).apply();
                 handler.postDelayed(() -> quickstartTour.show(null), 500);
@@ -387,7 +406,8 @@ public class MainActivity extends Activity {
     private void updateWorkspaceModeChip() {
         if (modeSwitchPillBtn == null) return;
         boolean hub = isLocalHubMode();
-        modeSwitchPillBtn.setText(hub ? "⚡ Hub" : "☁ Cloud");
+        boolean compact = getResources().getConfiguration().screenWidthDp < 540;
+        modeSwitchPillBtn.setText(hub ? (compact ? "⚡" : "⚡ Hub") : (compact ? "☁" : "☁ Cloud"));
         modeSwitchPillBtn.setTextColor(Color.parseColor(hub ? "#C4B5FD" : "#93C5FD"));
         modeSwitchPillBtn.setBackground(pillDrawable(hub ? "#1A132F" : "#0E1A2B", hub ? "#6D28D9" : "#1D4ED8", 99));
     }
@@ -396,59 +416,85 @@ public class MainActivity extends Activity {
         workspaceView = new LinearLayout(this);
         workspaceView.setOrientation(LinearLayout.VERTICAL);
 
-        // Top Bar (Adaptive Phone + DeX Desktop)
+        // Clean single-row Top Bar (generous vertical padding so DeX titlebar & Phone cutouts never clip)
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setBackgroundColor(Color.parseColor("#0A0A0A"));
-        bar.setPadding(dp(10), dp(8), dp(10), dp(8));
+        bar.setMinimumHeight(dp(50));
+        bar.setPadding(dp(10), dp(10), dp(10), dp(10));
         bar.setGravity(Gravity.CENTER_VERTICAL);
-
-        railToggleBtn = makeHeaderBtn("☰");
-        LinearLayout.LayoutParams rtLp = (LinearLayout.LayoutParams) railToggleBtn.getLayoutParams();
-        rtLp.leftMargin = 0;
-        rtLp.rightMargin = dp(8);
-        railToggleBtn.setOnClickListener(v -> {
-            dexRailVisible = !dexRailVisible;
-            applyResponsiveLayout();
-        });
-        bar.addView(railToggleBtn);
 
         brandTitleText = new TextView(this);
         brandTitleText.setText("Pocket AGY");
         brandTitleText.setTextColor(Color.parseColor("#FFFFFF"));
-        brandTitleText.setTextSize(16f);
+        brandTitleText.setTextSize(15f);
         brandTitleText.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        brandTitleText.setSingleLine(true);
         bar.addView(brandTitleText);
 
         devicePillBtn = new TextView(this);
         devicePillBtn.setText("● " + getDeviceName());
         devicePillBtn.setTextColor(Color.parseColor("#FBBF24"));
-        devicePillBtn.setTextSize(12f);
+        devicePillBtn.setTextSize(11.5f);
         devicePillBtn.setTypeface(null, Typeface.BOLD);
         devicePillBtn.setSingleLine(true);
         devicePillBtn.setEllipsize(TextUtils.TruncateAt.END);
         devicePillBtn.setGravity(Gravity.CENTER_VERTICAL);
-        devicePillBtn.setMinHeight(dp(34));
-        devicePillBtn.setBackground(pillDrawable("#121216", "#26FFFFFF", 18));
-        devicePillBtn.setPadding(dp(12), dp(5), dp(12), dp(5));
+        devicePillBtn.setBackground(pillDrawable("#121216", "#26FFFFFF", 16));
+        devicePillBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
         devicePillBtn.setOnClickListener(v -> {
             if (DaemonService.isRunning()) stopDaemonService();
             else startDaemonService();
         });
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillLp.leftMargin = dp(10);
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        pillLp.leftMargin = dp(8);
         bar.addView(devicePillBtn, pillLp);
 
         modeSwitchPillBtn = makeHeaderBtn("⚡ Hub");
         modeSwitchPillBtn.setOnClickListener(v -> toggleWorkspaceMode());
         bar.addView(modeSwitchPillBtn);
 
+        // Minimalist 5h / 7d Quota Pill (tap for full breakdown + refresh)
+        usagePillBtn = new TextView(this);
+        usagePillBtn.setText("5h -- · 7d --");
+        usagePillBtn.setTextColor(Color.parseColor("#94A3B8"));
+        usagePillBtn.setTextSize(11f);
+        usagePillBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        usagePillBtn.setSingleLine(true);
+        usagePillBtn.setGravity(Gravity.CENTER_VERTICAL);
+        usagePillBtn.setBackground(pillDrawable("#101018", "#24FFFFFF", 16));
+        usagePillBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
+        usagePillBtn.setOnClickListener(v -> showUsageDialog());
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        uLp.leftMargin = dp(6);
+        bar.addView(usagePillBtn, uLp);
+
         View spacer = new View(this);
         bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
+        // Clipboard Image/Text Paste button (top bar on both Phone and DeX)
+        pasteHeaderBtn = makeHeaderBtn("📋");
+        pasteHeaderBtn.setOnClickListener(v -> pasteLatestFromClipboard());
+        bar.addView(pasteHeaderBtn);
+
+        // Shared Files button on top bar (replaces old left sidebar entry)
+        filesHeaderBtn = makeHeaderBtn("📁");
+        filesHeaderBtn.setOnClickListener(v -> openSharedFolder());
+        bar.addView(filesHeaderBtn);
+
+        // DeX-only compact top actions (on Phone these live in the thumb-zone bottom dock)
+        swarmsHeaderBtn = makeHeaderBtn("🐝");
+        swarmsHeaderBtn.setOnClickListener(v -> swarmPanel.show());
+        bar.addView(swarmsHeaderBtn);
+
+        termHeaderBtn = makeHeaderBtn(">_");
+        termHeaderBtn.setOnClickListener(v -> terminalSheet.show());
+        bar.addView(termHeaderBtn);
+
         reloadHeaderBtn = makeHeaderBtn("↻");
-        reloadHeaderBtn.setTextSize(15f);
+        reloadHeaderBtn.setTextSize(14f);
         reloadHeaderBtn.setOnClickListener(v -> {
             if (isLocalHubMode() && DaemonService.getCurrentHubUrl() == null) {
                 startDaemonService();
@@ -459,7 +505,7 @@ public class MainActivity extends Activity {
         });
         bar.addView(reloadHeaderBtn);
 
-        settingsHeaderBtn = makeHeaderBtn("⚙ Settings");
+        settingsHeaderBtn = makeHeaderBtn("⚙");
         settingsHeaderBtn.setOnClickListener(v -> openSettingsView());
         bar.addView(settingsHeaderBtn);
 
@@ -471,14 +517,7 @@ public class MainActivity extends Activity {
         workspaceView.addView(divider, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
-        // Main Split Row: DeX Left Desktop Rail + WebView Container
-        LinearLayout mainRow = new LinearLayout(this);
-        mainRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        dexLeftRail = buildDexLeftRail();
-        mainRow.addView(dexLeftRail, new LinearLayout.LayoutParams(
-            dp(192), ViewGroup.LayoutParams.MATCH_PARENT));
-
+        // Full-width WebView Workspace (no excessive left side panel!)
         FrameLayout webContainer = new FrameLayout(this);
         webView = new WebView(this);
         configureWebView(webView);
@@ -536,72 +575,13 @@ public class MainActivity extends Activity {
             return true;
         });
 
-        mainRow.addView(webContainer, new LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-        workspaceView.addView(mainRow, new LinearLayout.LayoutParams(
+        workspaceView.addView(webContainer, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Phone Thumb-Zone Bottom Dock
+        // Phone Thumb-Zone Bottom Dock (shown only on compact phone screens < 540dp)
         phoneBottomDock = buildPhoneBottomDock();
         workspaceView.addView(phoneBottomDock, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-    }
-
-    private LinearLayout buildDexLeftRail() {
-        LinearLayout rail = new LinearLayout(this);
-        rail.setOrientation(LinearLayout.VERTICAL);
-        rail.setBackgroundColor(Color.parseColor("#08080D"));
-        rail.setPadding(dp(10), dp(12), dp(10), dp(12));
-
-        TextView railLabel = new TextView(this);
-        railLabel.setText("DESKTOP COMMAND");
-        railLabel.setTextColor(Color.parseColor("#71717A"));
-        railLabel.setTextSize(10f);
-        railLabel.setTypeface(null, Typeface.BOLD);
-        railLabel.setPadding(dp(8), 0, 0, dp(8));
-        rail.addView(railLabel);
-
-        rail.addView(makeRailBtn("⚡ Workspace", "Hub / Cloud", v -> loadActiveWorkspaceTarget()));
-        rail.addView(makeRailBtn("🐝 Swarms", "Ctrl+M", v -> swarmPanel.show()));
-        rail.addView(makeRailBtn(">_ Terminal", "Ctrl+T", v -> terminalSheet.show()));
-        rail.addView(makeRailBtn("⌘ Slash Cmds", "Ctrl+K", v -> showQuickCommandsDialog()));
-        rail.addView(makeRailBtn("📁 Shared Files", "/sdcard/PocketAGY", v -> openSharedFolder()));
-
-        View spacer = new View(this);
-        rail.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
-
-        rail.addView(makeRailBtn("🎬 Demo Frame", "6s Showcase", v -> triggerDemoShowcase()));
-        rail.addView(makeRailBtn("🧭 Quickstart", "v2.0 Guide", v -> quickstartTour.show(null)));
-        rail.addView(makeRailBtn("⚙ Settings", "Ctrl+,", v -> openSettingsView()));
-        return rail;
-    }
-
-    private LinearLayout makeRailBtn(String title, String sub, View.OnClickListener listener) {
-        LinearLayout item = new LinearLayout(this);
-        item.setOrientation(LinearLayout.VERTICAL);
-        item.setBackground(pillDrawable("#0F0F16", "#1AFFFFFF", 12));
-        item.setPadding(dp(10), dp(8), dp(10), dp(8));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(7);
-        item.setLayoutParams(lp);
-
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextColor(Color.parseColor("#F8FAFC"));
-        t.setTextSize(12.5f);
-        t.setTypeface(null, Typeface.BOLD);
-        item.addView(t);
-
-        TextView s = new TextView(this);
-        s.setText(sub);
-        s.setTextColor(Color.parseColor("#71717A"));
-        s.setTextSize(10f);
-        item.addView(s);
-
-        item.setOnClickListener(listener);
-        return item;
     }
 
     private LinearLayout buildPhoneBottomDock() {
@@ -611,14 +591,177 @@ public class MainActivity extends Activity {
         dock.setPadding(dp(8), dp(6), dp(8), dp(8));
         dock.setGravity(Gravity.CENTER_VERTICAL);
 
-        dock.addView(makeDockBtn("⚡ Hub", v -> {
-            if (settingsView.getVisibility() == View.VISIBLE) closeSettingsView();
-            loadActiveWorkspaceTarget();
-        }), chipLp(true));
         dock.addView(makeDockBtn("🐝 Swarms", v -> swarmPanel.show()), chipLp(true));
         dock.addView(makeDockBtn(">_ Term", v -> terminalSheet.show()), chipLp(true));
-        dock.addView(makeDockBtn("⌘ Cmds", v -> showQuickCommandsDialog()), chipLp(false));
+        dock.addView(makeDockBtn("⌘ Cmds", v -> showQuickCommandsDialog()), chipLp(true));
+        dock.addView(makeDockBtn("↻ Reload", v -> {
+            if (webView != null) webView.reload();
+        }), chipLp(false));
         return dock;
+    }
+
+    private void fetchUsageAsync(final boolean showToast) {
+        if (!EngineManager.isEngineInstalled(this) || !EngineManager.isLoggedIn(this)) return;
+        new Thread(() -> {
+            try {
+                String raw = EngineManager.runNativeAndCapture(this, "agy usage --json 2>/dev/null || true");
+                int brace = raw.indexOf('{');
+                if (brace < 0) return;
+                JSONObject root = new JSONObject(raw.substring(brace));
+                JSONObject data = root.optJSONObject("command") != null
+                    ? root.getJSONObject("command").optJSONObject("data") : null;
+                if (data == null) return;
+                JSONArray groups = data.optJSONArray("groups");
+                if (groups == null || groups.length() == 0) return;
+
+                int pct5h = -1;
+                int pct7d = -1;
+                StringBuilder details = new StringBuilder();
+                for (int i = 0; i < groups.length(); i++) {
+                    JSONObject g = groups.getJSONObject(i);
+                    String gName = g.optString("name", "Models");
+                    details.append(gName).append("\n");
+                    JSONArray buckets = g.optJSONArray("buckets");
+                    if (buckets != null) {
+                        for (int j = 0; j < buckets.length(); j++) {
+                            JSONObject b = buckets.getJSONObject(j);
+                            String win = b.optString("window", "");
+                            int pct = (int) Math.round(b.optDouble("remaining_fraction", 0.0) * 100.0);
+                            String desc = b.optString("description", "");
+                            if (i == 0 && "5h".equalsIgnoreCase(win)) pct5h = pct;
+                            if (i == 0 && ("weekly".equalsIgnoreCase(win) || "7d".equalsIgnoreCase(win))) pct7d = pct;
+                            details.append("  • ").append(b.optString("name", win)).append(": ").append(pct).append("%");
+                            if (!desc.isEmpty()) details.append("\n    ").append(desc);
+                            details.append("\n");
+                        }
+                    }
+                    details.append("\n");
+                }
+                final int f5 = pct5h;
+                final int f7 = pct7d;
+                lastUsageDetails = details.toString().trim();
+                handler.post(() -> {
+                    if (usagePillBtn != null && f5 >= 0 && f7 >= 0) {
+                        usagePillBtn.setText("5h " + f5 + "% · 7d " + f7 + "%");
+                        int minPct = Math.min(f5, f7);
+                        String fg = minPct < 20 ? "#F87171" : (minPct < 50 ? "#FBBF24" : "#34D399");
+                        usagePillBtn.setTextColor(Color.parseColor(fg));
+                    }
+                    if (showToast) {
+                        Toast.makeText(this, "Usage refreshed", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    private void showUsageDialog() {
+        new AlertDialog.Builder(this)
+            .setTitle("Antigravity Quota (5h & 7d)")
+            .setMessage(lastUsageDetails)
+            .setPositiveButton("Refresh", (d, w) -> fetchUsageAsync(true))
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    /**
+     * Pastes the latest Android clipboard item (IMAGE or TEXT) directly into the active workspace composer.
+     * Supports screenshots, Samsung Clipboard images, Gallery copies, and plain text.
+     */
+    private void pasteLatestFromClipboard() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) {
+                Toast.makeText(this, "Android clipboard is empty", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                Toast.makeText(this, "Android clipboard is empty", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ClipData.Item item = clip.getItemAt(0);
+            Uri uri = item.getUri();
+            if (uri != null) {
+                String mime = getContentResolver().getType(uri);
+                if (mime != null && mime.startsWith("image/")) {
+                    pasteImageUriToWebView(uri, mime);
+                    return;
+                }
+            }
+            CharSequence txt = item.coerceToText(this);
+            if (txt != null && txt.length() > 0) {
+                injectPromptIntoWebView(txt.toString());
+            } else {
+                Toast.makeText(this, "No pasteable image or text found in clipboard", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "Clipboard paste failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void pasteImageUriToWebView(final Uri uri, final String mime) {
+        Toast.makeText(this, "Pasting image from clipboard…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                byte[] bytes;
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                    if (in == null) throw new RuntimeException("Cannot read image URI");
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        if (out.size() > 12 * 1024 * 1024) throw new RuntimeException("Image > 12 MB");
+                    }
+                    bytes = out.toByteArray();
+                }
+
+                // Also persist a copy to /sdcard/PocketAGY so agents can inspect it reliably
+                String ext = mime.contains("jpeg") || mime.contains("jpg") ? "jpg" : (mime.contains("webp") ? "webp" : "png");
+                String fileName = "clipboard_" + (System.currentTimeMillis() / 1000) + "." + ext;
+                EngineManager.ensureSharedStorageDir();
+                File savedFile = new File(EngineManager.getSharedStorageDir(), fileName);
+                try (FileOutputStream fos = new FileOutputStream(savedFile)) {
+                    fos.write(bytes);
+                } catch (Exception ignored) {}
+
+                final String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                final String js =
+                    "(function(b64, mime, fname){" +
+                    "  try {" +
+                    "    var bin = atob(b64);" +
+                    "    var arr = new Uint8Array(bin.length);" +
+                    "    for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);" +
+                    "    var file = new File([arr], fname, {type: mime});" +
+                    "    var dt = new DataTransfer();" +
+                    "    dt.items.add(file);" +
+                    "    var target = document.activeElement;" +
+                    "    if(!target || target===document.body){" +
+                    "      target = document.querySelector('textarea, [contenteditable=\"true\"], input[type=\"text\"]') || document.body;" +
+                    "    }" +
+                    "    target.focus && target.focus();" +
+                    "    var ev = new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:dt});" +
+                    "    target.dispatchEvent(ev);" +
+                    "    var fileInput = document.querySelector('input[type=\"file\"]');" +
+                    "    if(fileInput && (!ev.defaultPrevented)){" +
+                    "      fileInput.files = dt.files;" +
+                    "      fileInput.dispatchEvent(new Event('change', {bubbles:true}));" +
+                    "    }" +
+                    "    return 'ok';" +
+                    "  } catch(e){ return 'err:' + e.message; }" +
+                    "})(" + JSONObject.quote(b64) + "," + JSONObject.quote(mime) + "," + JSONObject.quote(fileName) + ");";
+
+                handler.post(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(js, res ->
+                            Toast.makeText(this, "Image pasted (+ saved to /sdcard/PocketAGY/" + fileName + ")", Toast.LENGTH_SHORT).show());
+                    }
+                });
+            } catch (Exception e) {
+                handler.post(() -> Toast.makeText(this, "Image paste error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
     }
 
     private Button makeDockBtn(String label, View.OnClickListener listener) {
@@ -1375,6 +1518,7 @@ public class MainActivity extends Activity {
                 if (code == KeyEvent.KEYCODE_M) { swarmPanel.show(); return true; }
                 if (code == KeyEvent.KEYCODE_T || code == KeyEvent.KEYCODE_GRAVE) { terminalSheet.show(); return true; }
                 if (code == KeyEvent.KEYCODE_R && webView != null) { webView.reload(); return true; }
+                if (code == KeyEvent.KEYCODE_V && event.isShiftPressed()) { pasteLatestFromClipboard(); return true; }
                 if (code == KeyEvent.KEYCODE_COMMA) {
                     if (settingsView.getVisibility() == View.VISIBLE) closeSettingsView();
                     else openSettingsView();
@@ -2079,6 +2223,14 @@ public class MainActivity extends Activity {
         }
     }
 
+    private class PocketJsBridge {
+        @JavascriptInterface
+        public void openExternal(final String url) {
+            if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) return;
+            handler.post(() -> openInCustomTab(url));
+        }
+    }
+
     private void configureWebView(WebView wv) {
         WebSettings s = wv.getSettings();
         s.setJavaScriptEnabled(true);
@@ -2089,6 +2241,10 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+
+        wv.addJavascriptInterface(new PocketJsBridge(), "PocketAGYBridge");
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -2098,13 +2254,19 @@ public class MainActivity extends Activity {
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
                 String host = request.getUrl().getHost();
+                // Always open Google OAuth sign-in in the real system browser (auto-redirects back to localhost!)
+                if (host != null && ("accounts.google.com".equals(host) || host.endsWith(".accounts.google.com"))) {
+                    openInCustomTab(url);
+                    return true;
+                }
                 if (host != null && ("127.0.0.1".equals(host) || "localhost".equals(host)
                         || host.endsWith("google.com") || host.endsWith("googleapis.com")
                         || host.endsWith("gstatic.com") || host.endsWith("googleusercontent.com"))) {
                     return false;
                 }
-                openInCustomTab(request.getUrl().toString());
+                openInCustomTab(url);
                 return true;
             }
 
@@ -2117,6 +2279,28 @@ public class MainActivity extends Activity {
         });
 
         wv.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                WebView tmp = new WebView(MainActivity.this);
+                tmp.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        openInCustomTab(req.getUrl().toString());
+                        return true;
+                    }
+                    @Override
+                    public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) {
+                        if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) {
+                            openInCustomTab(url);
+                            v.stopLoading();
+                        }
+                    }
+                });
+                ((WebView.WebViewTransport) resultMsg.obj).setWebView(tmp);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
             @Override
             public boolean onShowFileChooser(WebView w, ValueCallback<Uri[]> cb, FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
@@ -2135,15 +2319,35 @@ public class MainActivity extends Activity {
     private void injectMobileDexCss(WebView view) {
         String js =
             "(function(){" +
-            "  if(document.getElementById('pocket-agy-ux')) return;" +
-            "  var st = document.createElement('style');" +
-            "  st.id = 'pocket-agy-ux';" +
-            "  st.textContent = " +
-            "    'html, body { overscroll-behavior-y: contain; -webkit-tap-highlight-color: rgba(139,92,246,0.18); }' +" +
-            "    '::-webkit-scrollbar { width: 6px; height: 6px; }' +" +
-            "    '::-webkit-scrollbar-thumb { background: rgba(139,92,246,0.35); border-radius: 99px; }' +" +
-            "    '@media (max-width: 600px) { button, [role=\"button\"] { touch-action: manipulation; } }';" +
-            "  document.head.appendChild(st);" +
+            "  if(!document.getElementById('pocket-agy-ux')){" +
+            "    var st = document.createElement('style');" +
+            "    st.id = 'pocket-agy-ux';" +
+            "    st.textContent = " +
+            "      'html, body { overscroll-behavior-y: contain; -webkit-tap-highlight-color: rgba(139,92,246,0.18); }' +" +
+            "      '::-webkit-scrollbar { width: 6px; height: 6px; }' +" +
+            "      '::-webkit-scrollbar-thumb { background: rgba(139,92,246,0.35); border-radius: 99px; }' +" +
+            "      '@media (max-width: 600px) { button, [role=\"button\"] { touch-action: manipulation; } }';" +
+            "    document.head.appendChild(st);" +
+            "  }" +
+            "  if(!window.__pocketAgyOAuthHooked && window.PocketAGYBridge){" +
+            "    window.__pocketAgyOAuthHooked = true;" +
+            "    var origOpen = window.open;" +
+            "    window.open = function(u){" +
+            "      if(typeof u === 'string' && u.indexOf('accounts.google.com') >= 0){" +
+            "        window.PocketAGYBridge.openExternal(u); return null;" +
+            "      }" +
+            "      return origOpen ? origOpen.apply(window, arguments) : null;" +
+            "    };" +
+            "    if(navigator.clipboard && navigator.clipboard.writeText){" +
+            "      var origWrite = navigator.clipboard.writeText.bind(navigator.clipboard);" +
+            "      navigator.clipboard.writeText = function(t){" +
+            "        if(typeof t === 'string' && t.indexOf('https://accounts.google.com/') === 0){" +
+            "          window.PocketAGYBridge.openExternal(t);" +
+            "        }" +
+            "        return origWrite(t);" +
+            "      };" +
+            "    }" +
+            "  }" +
             "})();";
         view.evaluateJavascript(js, null);
     }
@@ -2271,44 +2475,35 @@ public class MainActivity extends Activity {
         if (brandTitleText != null) {
             brandTitleText.setVisibility(compact ? View.GONE : View.VISIBLE);
         }
-        if (railToggleBtn != null) {
-            railToggleBtn.setVisibility(compact ? View.GONE : View.VISIBLE);
-        }
-        if (dexLeftRail != null) {
-            dexLeftRail.setVisibility((!compact && dexRailVisible) ? View.VISIBLE : View.GONE);
-        }
         if (phoneBottomDock != null) {
             phoneBottomDock.setVisibility(compact ? View.VISIBLE : View.GONE);
         }
+        // On compact phones, move Swarms / Terminal / Reload to bottom dock so top bar never clips
+        if (swarmsHeaderBtn != null) swarmsHeaderBtn.setVisibility(compact ? View.GONE : View.VISIBLE);
+        if (termHeaderBtn != null) termHeaderBtn.setVisibility(compact ? View.GONE : View.VISIBLE);
+        if (reloadHeaderBtn != null) reloadHeaderBtn.setVisibility(compact ? View.GONE : View.VISIBLE);
+
         if (devicePillBtn != null) {
-            devicePillBtn.setMaxWidth(dp(compact ? 155 : 260));
+            devicePillBtn.setMaxWidth(dp(compact ? 92 : 190));
             LinearLayout.LayoutParams pillLp = (LinearLayout.LayoutParams) devicePillBtn.getLayoutParams();
-            pillLp.leftMargin = compact ? 0 : dp(10);
+            pillLp.leftMargin = compact ? 0 : dp(8);
             devicePillBtn.setLayoutParams(pillLp);
         }
-        if (reloadHeaderBtn != null) {
-            LinearLayout.LayoutParams rLp = (LinearLayout.LayoutParams) reloadHeaderBtn.getLayoutParams();
-            rLp.width = dp(36);
-            rLp.height = dp(34);
-            reloadHeaderBtn.setPadding(0, 0, 0, 0);
-            reloadHeaderBtn.setLayoutParams(rLp);
+        if (modeSwitchPillBtn != null) {
+            modeSwitchPillBtn.setText(isLocalHubMode() ? (compact ? "⚡" : "⚡ Hub") : (compact ? "☁" : "☁ Cloud"));
+            modeSwitchPillBtn.setPadding(dp(compact ? 8 : 10), 0, dp(compact ? 8 : 10), 0);
+        }
+        if (pasteHeaderBtn != null) {
+            pasteHeaderBtn.setText(compact ? "📋" : "📋 Paste");
+            pasteHeaderBtn.setPadding(dp(compact ? 8 : 10), 0, dp(compact ? 8 : 10), 0);
+        }
+        if (filesHeaderBtn != null) {
+            filesHeaderBtn.setText(compact ? "📁" : "📁 Files");
+            filesHeaderBtn.setPadding(dp(compact ? 8 : 10), 0, dp(compact ? 8 : 10), 0);
         }
         if (settingsHeaderBtn != null) {
-            LinearLayout.LayoutParams sLp = (LinearLayout.LayoutParams) settingsHeaderBtn.getLayoutParams();
-            if (compact) {
-                settingsHeaderBtn.setText("⚙");
-                settingsHeaderBtn.setTextSize(15f);
-                sLp.width = dp(36);
-                sLp.height = dp(34);
-                settingsHeaderBtn.setPadding(0, 0, 0, 0);
-            } else {
-                settingsHeaderBtn.setText("⚙ Settings");
-                settingsHeaderBtn.setTextSize(12f);
-                sLp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
-                sLp.height = dp(34);
-                settingsHeaderBtn.setPadding(dp(12), 0, dp(12), 0);
-            }
-            settingsHeaderBtn.setLayoutParams(sLp);
+            settingsHeaderBtn.setText(compact ? "⚙" : "⚙ Settings");
+            settingsHeaderBtn.setPadding(dp(compact ? 8 : 10), 0, dp(compact ? 8 : 10), 0);
         }
 
         int hPad = compact ? dp(16) : Math.max(dp(24), (getResources().getDisplayMetrics().widthPixels * 18) / 100);
@@ -2357,6 +2552,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacks(usagePollRunnable);
         stopAdbDiscovery();
         if (swarmPanel != null) swarmPanel.dismiss();
         if (terminalSheet != null) terminalSheet.dismiss();

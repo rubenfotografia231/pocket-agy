@@ -43,7 +43,10 @@ Captured directly on a Samsung Galaxy S24 Ultra running **Pocket AGY v2.0.0**:
   - **Auto Touch-Passthrough**: Briefly makes the floating Stop pill touch-transparent during `adb shell input tap/swipe` so the agent can never accidentally tap its own Stop button.
   - **Per-Display DPI Calibration**: Uses target-display `DisplayMetrics` density so borders and pills scale crisply on both high-DPI phones and low-DPI Samsung DeX monitors.
   - **Safe Corner Anchor + Bounds Clamping**: Anchors the draggable Stop pill at `TOP | END` (away from top-center search bars), clamps drag coordinates inside the screen, and separates drag gestures from Stop taps via touch-slop detection.
-- **Adaptive Phone & Samsung DeX Ergonomics**: Thumb-zone bottom quick-dock on compact phones (`< 540dp`); collapsible desktop left rail, hardware keyboard shortcuts (`Ctrl+K`, `Ctrl+M`, `Ctrl+T`, `Ctrl+R`, `Ctrl+,`, `Esc`), and drag-and-drop prompt injection on Samsung DeX (`>= 540dp`).
+- **1-Tap Auto-Open Google Login**: Built-in native `xdg-open` shim + WebView OAuth interceptor automatically opens Google Sign-In in your system browser (zero manual copy-paste of login links!).
+- **Live `5h` & `7d` Quota Pill + Clipboard Image/Text Paste**: Minimalist `5h · 7d` usage indicator on the top bar (tap for full Gemini & Claude/GPT breakdown), **📋 Paste** button to drop the latest Android clipboard image (screenshots/photos) or text directly into the workspace (`Ctrl+Shift+V` on DeX), and **📁 Files** quick-open on top.
+- **Uncluttered Full-Width Phone & Samsung DeX Ergonomics**: Zero side-panel clutter — 100% full-width workspace with a crisp single-row top bar, thumb-zone bottom dock on phones (`< 540dp`), and full DeX keyboard shortcuts (`Ctrl+K`, `Ctrl+M`, `Ctrl+T`, `Ctrl+Shift+V`, `Ctrl+R`, `Ctrl+,`, `Esc`) + drag-and-drop.
+- **Safe `GEMINI.md` Self-Awareness**: Automatically teaches the agent its full Android/DeX capabilities inside `<!-- POCKET-AGY:START --> ... <!-- POCKET-AGY:END -->` markers while preserving 100% of any user-authored `GEMINI.md` rules outside the markers.
 - **6 Pre-Installed Android Skills + Helpers**: Bundles `pocket-tap-text`, `pocket-type`, and 6 specialized Android/DeX/Swarm skills auto-synced to `~/.gemini/config/skills/`.
 - **Interactive Quickstart & 6s Demo Showcase**: Built-in 4-step tour for new users plus a 1-tap 6-second overlay showcase designed for demos and short-form videos.
 
@@ -75,9 +78,9 @@ flowchart LR
 | Capability | Compact Phone (`< 540dp`) | Samsung DeX / Tablet (`>= 540dp`) |
 | :--- | :--- | :--- |
 | **Workspace Engine** | Local Desktop Hub (`:4400`) or Cloud with mobile touch CSS | Full Local Desktop Hub with custom dark scrollbars |
-| **Navigation Chrome** | Compact status header + 4-button thumb-zone bottom dock | Collapsible desktop left rail + top switcher |
+| **Navigation Chrome** | Clean top bar (`●`, `Hub`, `5h·7d`, `📋`, `📁`, `⚙`) + 4-button thumb bottom dock | Full-width workspace + single-row desktop top bar (zero side-panel clutter) |
 | **Swarms & Terminal** | Full-height native modal sheets | Resizable centered desktop sheets + arrow-key history |
-| **Keyboard & Mouse** | On-screen quick chips + slash-command picker | `Ctrl+K` Cmds · `Ctrl+M` Swarms · `Ctrl+T` Terminal · `Ctrl+R` Reload · `Ctrl+,` Settings · Drag & Drop |
+| **Keyboard & Clipboard** | 1-tap `📋` image/text clipboard paste + slash-command picker | `Ctrl+K` Cmds · `Ctrl+M` Swarms · `Ctrl+T` Terminal · `Ctrl+Shift+V` Paste Image/Text · `Ctrl+R` Reload · `Ctrl+,` Settings · Drag & Drop |
 | **Control Overlay** | Phone DPI scaled (`displayId=0`) | DeX monitor DPI scaled independently (never alters rotation lock) |
 
 ---

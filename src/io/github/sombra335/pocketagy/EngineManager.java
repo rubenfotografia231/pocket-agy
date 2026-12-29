@@ -191,6 +191,7 @@ public class EngineManager {
         }
         String nativePath = binDir.getAbsolutePath() + ":/system/bin:/system/xbin:/vendor/bin:/apex/com.android.runtime/bin";
         env.put("PATH", nativePath);
+        env.put("BROWSER", new File(binDir, "xdg-open").getAbsolutePath());
         pb.redirectErrorStream(true);
         return pb;
     }
@@ -421,6 +422,23 @@ public class EngineManager {
             "fi\n";
         writeText(tapHelper, tapScript);
         tapHelper.setExecutable(true, false);
+
+        // Native xdg-open / open shim so agy --hub "Continue with Google" opens Chrome/browser automatically!
+        File xdgOpen = new File(getBinDir(ctx), "xdg-open");
+        String xdgScript =
+            "#!/system/bin/sh\n" +
+            "TARGET=\"$1\"\n" +
+            "if [ -z \"$TARGET\" ]; then exit 0; fi\n" +
+            "if [ -x /system/bin/curl ]; then\n" +
+            "  /system/bin/curl -fsS --max-time 2 -G --data-urlencode \"url=$TARGET\" \"http://127.0.0.1:18765/open\" >/dev/null 2>&1 || true\n" +
+            "fi\n" +
+            "exit 0\n";
+        writeText(xdgOpen, xdgScript);
+        xdgOpen.setExecutable(true, false);
+
+        File openAlias = new File(getBinDir(ctx), "open");
+        writeText(openAlias, xdgScript);
+        openAlias.setExecutable(true, false);
     }
 
     public static void installAndroidSkills(Context ctx) throws Exception {
@@ -555,39 +573,70 @@ public class EngineManager {
             ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
         boolean isSamsung = "samsung".equalsIgnoreCase(mfg);
 
-        StringBuilder md = new StringBuilder();
-        md.append("# Android Phone Runtime Identity & Control (Pocket AGY v2.0 Native)\n\n");
-        md.append("## Bare-Metal Native Android Runtime\n");
-        md.append("- You are running **natively on Android ARM64** (official Bionic `android_arm64` build — zero Ubuntu, zero `proot` overhead) hosted by Pocket AGY.\n");
-        md.append("- **Device Name:** `").append(safeName).append("`\n");
-        md.append("- **Hardware:** ").append(mfg).append(" `").append(model).append("` (`").append(abi).append("`)\n");
-        md.append("- **OS:** Android ").append(release).append(" (API ").append(sdk).append(")\n");
-        md.append("- **Paths:** Use `$TMPDIR` for temporary files (never `/tmp`), `$HOME` for workspace state, and `/sdcard/PocketAGY` (`$HOME/shared`) for user-visible files.\n\n");
+        String startMarker = "<!-- POCKET-AGY:START (Auto-managed by Pocket AGY — edit outside these markers to keep your own rules) -->";
+        String endMarker = "<!-- POCKET-AGY:END -->";
 
-        md.append("## Full Phone Access via Native Self-ADB\n");
-        md.append("- **Default Target:** `127.0.0.1:").append(safePort).append("` (fallback `127.0.0.1:5555`).\n");
-        md.append("- **Tap UI element by text:** `pocket-tap-text \"Search\"` (optional 2nd arg: DeX display ID)\n");
-        md.append("- **Type text safely:** `pocket-type \"hello world\"`\n");
-        md.append("- **Screenshot (overlay auto-suspends cleanly):** `adb shell screencap -p /data/local/tmp/screen.png && adb pull /data/local/tmp/screen.png $TMPDIR/screen.png`\n");
-        md.append("- **Inspect UI tree (overlay auto-suspends cleanly):** `adb shell uiautomator dump /data/local/tmp/ui.xml && adb shell cat /data/local/tmp/ui.xml`\n");
-        md.append("- **Default Display Rule:** Always target Phone (`displayId=0`) unless explicitly asked for Samsung DeX. Never alter `accelerometer_rotation`.\n\n");
+        StringBuilder block = new StringBuilder();
+        block.append(startMarker).append("\n");
+        block.append("# Pocket AGY v2.0 — On-Device Android & DeX Host Identity\n\n");
+        block.append("## Who You Are & Your Environment\n");
+        block.append("- You are running inside **Pocket AGY v2.0** directly on this Android device using Google's official bare-metal Android ARM64 `agy` binary (zero Ubuntu, zero `proot` overhead).\n");
+        block.append("- **Device Name:** `").append(safeName).append("` · **Hardware:** ").append(mfg).append(" `").append(model).append("` (`").append(abi).append("`) · **OS:** Android ").append(release).append(" (API ").append(sdk).append(")\n");
+        block.append("- **Workspace Paths:** `$HOME` (persistent agent home), `$TMPDIR` (temp files — never write `/tmp`), and `/sdcard/PocketAGY` (symlinked at `$HOME/shared`, user-visible shared folder).\n");
+        block.append("- **Host Capabilities:** Local Desktop Hub (`127.0.0.1:4400`), optional PC Remote Access, Built-in Command Runner, Multi-Agent Swarms (`/teamwork`), `xdg-open <url>` to launch the Android browser, and a DPI-calibrated per-display Screen Control Frame.\n\n");
 
+        block.append("## Full Phone & Samsung DeX Control (Native Self-ADB)\n");
+        block.append("- **Default Target:** `127.0.0.1:").append(safePort).append("` (fallback `127.0.0.1:5555`). If `adb devices` is empty, run `adb connect 127.0.0.1:").append(safePort).append("` (or `5555`).\n");
+        block.append("- **Deterministic UI Tapping:** `pocket-tap-text \"Label\"` (optional 2nd arg: DeX display ID) — never guess raw coordinates when `pocket-tap-text` or `uiautomator dump` can find exact bounds.\n");
+        block.append("- **Safe Text Typing:** `pocket-type \"Hello world\"` (optional 2nd arg: DeX display ID).\n");
+        block.append("- **Clean Screenshots & UI Dumps:** `adb shell screencap -p /data/local/tmp/s.png && adb pull /data/local/tmp/s.png $TMPDIR/s.png` and `adb shell uiautomator dump /data/local/tmp/ui.xml && adb shell cat /data/local/tmp/ui.xml`. The control overlay automatically suspends before capture and flashes white after.\n");
+        block.append("- **Multi-Display / DeX Rule:** Default to Phone (`displayId=0`) unless the user explicitly asks to control Samsung DeX. Never alter `accelerometer_rotation`. Discover displays with `adb shell dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo'` and `adb shell dumpsys SurfaceFlinger --display-id`.\n");
+        block.append("- **Overlay HTTP Controls:** `http://127.0.0.1:18765/overlay/on?state=acting&label=Working&display=0`, `/overlay/thinking`, `/overlay/capture`, `/overlay/suspend`, `/overlay/demo`, `/overlay/off`, and `/open?url=...`.\n");
         if (isSamsung) {
-            md.append("## Samsung One UI Rule\n");
-            md.append("- Always pass `--user 0` on `adb install --user 0 -r` and `adb shell pm uninstall --user 0`.\n\n");
+            block.append("- **Samsung One UI Rule:** Always pass `--user 0` on `adb install --user 0 -r` and `adb shell pm uninstall --user 0`.\n");
         }
-
-        md.append("## Built-in Android Skills\n");
-        md.append("Six Android skills are pre-installed in `$HOME/.gemini/config/skills/`: `android-phone-control`, `android-media-and-system`, `android-apps-and-files`, `android-dex-workspace`, `android-command-runner`, and `android-agent-swarms`.\n\n");
+        block.append("- **6 Built-in Skills (`$HOME/.gemini/config/skills/`):** `android-phone-control`, `android-media-and-system`, `android-apps-and-files`, `android-dex-workspace`, `android-command-runner`, and `android-agent-swarms`. Load them whenever relevant!\n");
 
         android.content.SharedPreferences p = ctx.getSharedPreferences(DaemonService.PREFS_NAME, Context.MODE_PRIVATE);
         if (p.getBoolean("restrict_apps", false)) {
-            md.append("- **App Access Control is ACTIVE**: Only interact with packages listed in `$HOME/.pocket-agy/app_access.conf`.\n");
+            block.append("- **App Access Control is ACTIVE:** Only interact with packages listed in `$HOME/.pocket-agy/app_access.conf`.\n");
         }
+        block.append(endMarker).append("\n");
 
         File geminiMd = new File(getHomeDir(ctx), ".gemini/GEMINI.md");
-        writeText(geminiMd, md.toString());
+        String merged = mergeManagedGeminiMd(geminiMd, startMarker, endMarker, block.toString());
+        writeText(geminiMd, merged);
         syncAllowedApps(ctx);
+    }
+
+    /**
+     * Safely updates only the Pocket AGY managed block inside GEMINI.md while preserving
+     * 100% of any user-authored custom instructions outside the markers.
+     */
+    private static String mergeManagedGeminiMd(File file, String startMarker, String endMarker, String managedBlock) {
+        if (!file.exists() || file.length() == 0) {
+            return managedBlock + "\n<!-- Add your own personal GEMINI.md rules below this line; Pocket AGY will preserve them. -->\n";
+        }
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] data = new byte[(int) Math.min(file.length(), 256 * 1024)];
+            int read = fis.read(data);
+            String existing = read > 0 ? new String(data, 0, read, StandardCharsets.UTF_8) : "";
+            int sIdx = existing.indexOf(startMarker);
+            int eIdx = existing.indexOf(endMarker);
+            if (sIdx >= 0 && eIdx > sIdx) {
+                int afterEnd = eIdx + endMarker.length();
+                if (afterEnd < existing.length() && existing.charAt(afterEnd) == '\n') afterEnd++;
+                return existing.substring(0, sIdx) + managedBlock + existing.substring(afterEnd);
+            }
+            // Legacy v1.x auto-generated file without markers? Replace only if it matches our old header exactly
+            if (existing.startsWith("# Android Phone Runtime Identity & Control")) {
+                return managedBlock + "\n<!-- Add your own personal GEMINI.md rules below this line; Pocket AGY will preserve them. -->\n";
+            }
+            // User has their own custom GEMINI.md -> keep ALL of it intact and prepend our managed block cleanly
+            return managedBlock + "\n" + existing;
+        } catch (Exception ignored) {
+            return managedBlock;
+        }
     }
 
     public static void syncAllowedApps(Context ctx) {
