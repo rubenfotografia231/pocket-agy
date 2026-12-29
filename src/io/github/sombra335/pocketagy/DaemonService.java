@@ -65,6 +65,7 @@ public class DaemonService extends Service {
     private static volatile boolean running = false;
     private static volatile String currentHubUrl = null;
 
+    private volatile boolean stopRequested = false;
     private Process hubProcess;
     private Process remoteProcess;
     private Thread hubWorkerThread;
@@ -107,9 +108,8 @@ public class DaemonService extends Service {
                         if (!running) return;
                         new Thread(() -> {
                             try {
-                                String port = getPrefs().getString("adb_port", "5555").replaceAll("[^0-9]", "");
-                                if (port.isEmpty() || port.length() > 5) port = "5555";
-                                EngineManager.runProotAndCapture(
+                                String port = sanitizePort(getPrefs().getString("adb_port", "5555"));
+                                EngineManager.runNativeAndCapture(
                                     DaemonService.this,
                                     "adb connect 127.0.0.1:" + port + " >/dev/null 2>&1 || adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true"
                                 );
@@ -168,8 +168,8 @@ public class DaemonService extends Service {
 
         String wsMode = getPrefs().getString(KEY_WORKSPACE_MODE, "hub");
         String notifText = "hub".equals(wsMode)
-            ? "Local Desktop Hub active · " + deviceName
-            : "Running as " + deviceName;
+            ? "Native Desktop Hub active · " + deviceName
+            : "Native Agent active · " + deviceName;
         startForeground(NOTIF_ID, buildNotification(notifText));
         applyOverlayStyleFromPrefs();
         if ("always".equals(getPrefs().getString(KEY_OVERLAY_MODE, "auto"))) {
@@ -339,6 +339,7 @@ public class DaemonService extends Service {
             return;
         }
         destroyProcesses();
+        stopRequested = false;
         running = true;
         currentHubUrl = null;
         broadcastStatus(true);
@@ -372,19 +373,19 @@ public class DaemonService extends Service {
                         prefs.getString(KEY_ARTIFACT_POLICY, "asks-for-review"),
                         prefs.getBoolean(KEY_ALLOW_NON_WORKSPACE, false)
                     );
-                    appendLog(logOut, "Pocket AGY v2.0 synced phone memory, helpers, 6 skills & CLI settings for " + safeName);
+                    appendLog(logOut, "Pocket AGY v2.0 Native synced helpers, 6 skills & settings for " + safeName);
                 } catch (Exception memEx) {
                     appendLog(logOut, "WARN: startup sync failed: " + memEx.getMessage());
                 }
 
-                // Clean up stale agy daemons & reconnect self-ADB once before launching services
-                String prepCmd =
-                    "pkill -9 -x agy >/dev/null 2>&1 || true; " +
-                    "adb connect 127.0.0.1:" + safePort + " >/dev/null 2>&1 || true; " +
-                    (!"5555".equals(safePort) ? "adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true; " : "") +
-                    "true";
+                // Reconnect native self-ADB cleanly before launching Hub/Remote
                 try {
-                    EngineManager.runProotAndCapture(this, prepCmd);
+                    EngineManager.runNativeAndCapture(
+                        this,
+                        "adb connect 127.0.0.1:" + safePort + " >/dev/null 2>&1 || true; " +
+                        (!"5555".equals(safePort) ? "adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true; " : "") +
+                        "true"
+                    );
                 } catch (Exception ignored) {}
 
                 if (startRemotePc) {
@@ -392,28 +393,36 @@ public class DaemonService extends Service {
                 }
 
                 if (startLocalHub) {
-                    appendLog(logOut, "Starting Local Antigravity Hub on 127.0.0.1:" + HUB_PORT + "...");
-                    Process localHub = EngineManager.createProotProcess(
-                        this,
-                        "exec agy --hub --hub-port " + HUB_PORT
-                    ).start();
-                    hubProcess = localHub;
+                    // Auto-heal watchdog loop: restarts Local Desktop Hub if it crashes unexpectedly
+                    int restarts = 0;
+                    while (!stopRequested && restarts < 5) {
+                        appendLog(logOut, "Starting Bare-Metal Local Hub on 127.0.0.1:" + HUB_PORT + " (attempt " + (restarts + 1) + ")...");
+                        Process localHub = EngineManager.createNativeProcess(
+                            this,
+                            "exec agy --hub --hub-port " + HUB_PORT
+                        ).start();
+                        hubProcess = localHub;
 
-                    try (BufferedReader br = new BufferedReader(new InputStreamReader(localHub.getInputStream()))) {
-                        String line;
-                        while ((line = br.readLine()) != null) {
-                            appendLog(logOut, "[hub] " + line);
-                            Matcher m = HUB_URL_PATTERN.matcher(line);
-                            if (m.find()) {
-                                String rawUrl = m.group(1).replace("http://localhost:", "http://127.0.0.1:");
-                                currentHubUrl = rawUrl;
-                                broadcastHubReady(rawUrl);
+                        try (BufferedReader br = new BufferedReader(new InputStreamReader(localHub.getInputStream()))) {
+                            String line;
+                            while ((line = br.readLine()) != null) {
+                                appendLog(logOut, "[hub] " + line);
+                                Matcher m = HUB_URL_PATTERN.matcher(line);
+                                if (m.find()) {
+                                    String rawUrl = m.group(1).replace("http://localhost:", "http://127.0.0.1:");
+                                    currentHubUrl = rawUrl;
+                                    restarts = 0;
+                                    broadcastHubReady(rawUrl);
+                                }
                             }
                         }
+                        int exitCode = localHub.waitFor();
+                        appendLog(logOut, "[hub] exited with code " + exitCode);
+                        if (stopRequested) break;
+                        restarts++;
+                        try { Thread.sleep(2500L); } catch (InterruptedException ie) { break; }
                     }
-                    localHub.waitFor();
                 } else {
-                    // Wait on remote worker if hub is disabled
                     if (remoteWorkerThread != null) {
                         remoteWorkerThread.join();
                     }
@@ -421,13 +430,11 @@ public class DaemonService extends Service {
             } catch (Exception e) {
                 appendLogSafe("INFO: " + e.getMessage());
             } finally {
-                if (hubProcess == null || !hubProcess.isAlive()) {
-                    if (remoteProcess == null || !remoteProcess.isAlive()) {
-                        running = false;
-                        currentHubUrl = null;
-                        if (overlayManager != null) overlayManager.hide();
-                        broadcastStatus(false);
-                    }
+                if (stopRequested || ((hubProcess == null || !hubProcess.isAlive()) && (remoteProcess == null || !remoteProcess.isAlive()))) {
+                    running = false;
+                    currentHubUrl = null;
+                    if (overlayManager != null) overlayManager.hide();
+                    broadcastStatus(false);
                 }
             }
         });
@@ -436,29 +443,36 @@ public class DaemonService extends Service {
 
     private void launchRemoteControlWorker(final String safeName) {
         remoteWorkerThread = new Thread(() -> {
-            Process localRemote = null;
-            try {
-                String cmd =
-                    "agy remote-control start --name '" + safeName + "' >/dev/null 2>&1 || true; " +
-                    "if [ -f /root/.gemini/antigravity-cli/antigravity-cli-daemon.pid ]; then " +
-                    "  kill $(cat /root/.gemini/antigravity-cli/antigravity-cli-daemon.pid) 2>/dev/null || true; " +
-                    "  sleep 1; " +
-                    "fi; " +
-                    "exec agy remote-control serve";
-                localRemote = EngineManager.createProotProcess(this, cmd).start();
-                remoteProcess = localRemote;
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(localRemote.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        appendLogSafe("[remote] " + line);
+            int restarts = 0;
+            while (!stopRequested && restarts < 4) {
+                Process localRemote = null;
+                try {
+                    String cmd =
+                        "agy remote-control start --name '" + safeName + "' >/dev/null 2>&1 || true; " +
+                        "if [ -f \"$HOME/.gemini/antigravity-cli/antigravity-cli-daemon.pid\" ]; then " +
+                        "  kill $(cat \"$HOME/.gemini/antigravity-cli/antigravity-cli-daemon.pid\") 2>/dev/null || true; " +
+                        "  sleep 1; " +
+                        "fi; " +
+                        "exec agy remote-control serve";
+                    localRemote = EngineManager.createNativeProcess(this, cmd).start();
+                    remoteProcess = localRemote;
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(localRemote.getInputStream()))) {
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            appendLogSafe("[remote] " + line);
+                        }
                     }
-                }
-                localRemote.waitFor();
-            } catch (Exception e) {
-                appendLogSafe("[remote] " + e.getMessage());
-            } finally {
-                if (remoteProcess == localRemote) {
-                    remoteProcess = null;
+                    localRemote.waitFor();
+                    if (stopRequested) break;
+                    restarts++;
+                    try { Thread.sleep(3000L); } catch (InterruptedException ie) { break; }
+                } catch (Exception e) {
+                    appendLogSafe("[remote] " + e.getMessage());
+                    break;
+                } finally {
+                    if (remoteProcess == localRemote) {
+                        remoteProcess = null;
+                    }
                 }
             }
         });
@@ -495,6 +509,7 @@ public class DaemonService extends Service {
     }
 
     private synchronized void stopDaemon() {
+        stopRequested = true;
         running = false;
         currentHubUrl = null;
         if (overlayManager != null) {
@@ -537,7 +552,7 @@ public class DaemonService extends Service {
             ? new Notification.Builder(this, CHANNEL_ID)
             : new Notification.Builder(this);
 
-        return b.setContentTitle("Pocket AGY v2.0")
+        return b.setContentTitle("Pocket AGY v2.0 Native")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentIntent(pi)

@@ -22,6 +22,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.Editable;
@@ -98,6 +99,9 @@ public class MainActivity extends Activity {
     private SwarmPanelHelper swarmPanel;
     private TerminalSheetHelper terminalSheet;
     private QuickstartTourHelper quickstartTour;
+    private AppUpdaterHelper appUpdater;
+    private TextView settingsBatteryBadge;
+    private Button settingsBatteryBtn;
 
     // Onboarding widgets
     private ProgressBar setupProgress;
@@ -218,6 +222,7 @@ public class MainActivity extends Activity {
         swarmPanel = new SwarmPanelHelper(this, this::injectPromptIntoWebView);
         terminalSheet = new TerminalSheetHelper(this);
         quickstartTour = new QuickstartTourHelper(this);
+        appUpdater = new AppUpdaterHelper(this);
 
         requestNotificationPermissionIfNeeded();
 
@@ -255,6 +260,7 @@ public class MainActivity extends Activity {
 
         refreshMode();
         handleLaunchIntent(getIntent());
+        handler.postDelayed(() -> appUpdater.checkSilentlyIfDue(), 4500);
     }
 
     @Override
@@ -500,7 +506,7 @@ public class MainActivity extends Activity {
         hubLoadingOverlay.addView(hubLoadingTitle);
 
         hubLoadingSub = new TextView(this);
-        hubLoadingSub.setText("Booting ARM64 Antigravity server on 127.0.0.1:" + DaemonService.HUB_PORT);
+        hubLoadingSub.setText("Booting native Android ARM64 Hub on 127.0.0.1:" + DaemonService.HUB_PORT);
         hubLoadingSub.setTextColor(Color.parseColor("#94A3B8"));
         hubLoadingSub.setTextSize(12.5f);
         hubLoadingSub.setGravity(Gravity.CENTER);
@@ -769,8 +775,8 @@ public class MainActivity extends Activity {
 
         // Card 1: Engine Installation
         LinearLayout card1 = makeCard();
-        card1.addView(makeCardTitle("1. Local ARM64 Engine & Desktop Hub"));
-        card1.addView(makeCardDesc("Installs Ubuntu 24.04 ARM64, git, ADB, 6 Android Skills, and Antigravity CLI inside private storage (~35 MB). Zero PC or Termux needed."));
+        card1.addView(makeCardTitle("1. Native Android ARM64 Engine"));
+        card1.addView(makeCardDesc("Downloads Google's official bare-metal Android ARM64 agy binary (SHA-512 verified), native ADB, and 6 Android Skills. Zero Ubuntu, zero proot, zero Termux — 10x faster!"));
 
         setupProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         setupProgress.setMax(100);
@@ -781,7 +787,7 @@ public class MainActivity extends Activity {
         card1.addView(setupProgress, pLp);
 
         setupStatusText = new TextView(this);
-        setupStatusText.setText("Ready to install (~35 MB)");
+        setupStatusText.setText("Ready for native bare-metal install (~90 MB, 15s)");
         setupStatusText.setTextColor(Color.parseColor("#A78BFA"));
         setupStatusText.setTextSize(12f);
         setupStatusText.setPadding(0, dp(6), 0, dp(10));
@@ -947,8 +953,17 @@ public class MainActivity extends Activity {
         settingsStopSwitch.setText("Stop agent when closing app (PC mode)");
         settingsStopSwitch.setTextColor(Color.parseColor("#CBD5E1"));
         settingsStopSwitch.setTextSize(13f);
-        settingsStopSwitch.setPadding(0, dp(12), 0, dp(10));
+        settingsStopSwitch.setPadding(0, dp(12), 0, dp(8));
         cardAgent.addView(settingsStopSwitch);
+
+        settingsBatteryBadge = new TextView(this);
+        settingsBatteryBadge.setTextSize(12f);
+        settingsBatteryBadge.setPadding(0, dp(4), 0, dp(4));
+        cardAgent.addView(settingsBatteryBadge);
+
+        settingsBatteryBtn = makeSecondaryBtn("Disable Android Battery Kill (Recommended)");
+        settingsBatteryBtn.setOnClickListener(v -> requestIgnoreBatteryOptimizations());
+        cardAgent.addView(settingsBatteryBtn);
 
         Button saveDeviceBtn = makePrimaryBtn("Save & Restart Agent");
         saveDeviceBtn.setOnClickListener(v -> {
@@ -1217,7 +1232,7 @@ public class MainActivity extends Activity {
         settingsStorageBadge.setPadding(0, dp(2), 0, dp(6));
         cardShared.addView(settingsStorageBadge);
         cardShared.addView(makeCardDesc(
-            "Common folder at /sdcard/PocketAGY (mapped to /root/shared inside proot) so both you and Pocket AGY can easily save and open files."
+            "Common folder at /sdcard/PocketAGY (symlinked to $HOME/shared) so both you and Pocket AGY can easily save and open files with zero copy overhead."
         ));
         LinearLayout sharedBtnRow = makeChipRow();
         settingsGrantStorageBtn = makeChipBtn("Grant Storage Access", v -> requestStorageAccess());
@@ -1267,9 +1282,13 @@ public class MainActivity extends Activity {
         cardPerms.addView(applyPermsBtn);
         content.addView(cardPerms);
 
-        // Card 5: Help, Quickstart & Account
+        // Card 5: Help, Quickstart, Updates & Account
         cardMore = makeCard();
-        cardMore.addView(makeCardTitle("Quickstart, Logs & Account"));
+        cardMore.addView(makeCardTitle("Quickstart, Updates & Account"));
+
+        Button updateCheckBtn = makePrimaryBtn("↻ Check for App Updates (v" + appUpdater.getCurrentVersionName() + ")");
+        updateCheckBtn.setOnClickListener(v -> appUpdater.checkForUpdates(false));
+        cardMore.addView(updateCheckBtn);
 
         Button tourSettingsBtn = makeSecondaryBtn("🧭 Open Interactive Quickstart Tour");
         tourSettingsBtn.setOnClickListener(v -> quickstartTour.show(null));
@@ -1593,6 +1612,17 @@ public class MainActivity extends Activity {
         boolean hubMode = isLocalHubMode();
         styleChip(wsModeHubBtn, hubMode);
         styleChip(wsModeCloudBtn, !hubMode);
+
+        boolean batteryExempt = isIgnoringBatteryOptimizations();
+        if (settingsBatteryBadge != null) {
+            settingsBatteryBadge.setText(batteryExempt
+                ? "Background keep-alive: ● Unrestricted ✓ (Zero OS kills)"
+                : "Background keep-alive: ● Optimized (tap below to prevent OS kills)");
+            settingsBatteryBadge.setTextColor(Color.parseColor(batteryExempt ? "#34D399" : "#FBBF24"));
+        }
+        if (settingsBatteryBtn != null) {
+            settingsBatteryBtn.setVisibility(batteryExempt ? View.GONE : View.VISIBLE);
+        }
 
         boolean canOverlay = Settings.canDrawOverlays(this);
         if (settingsOverlayBadge != null) {
@@ -2337,6 +2367,27 @@ public class MainActivity extends Activity {
             stopDaemonService();
         }
         super.onDestroy();
+    }
+
+    private boolean isIgnoringBatteryOptimizations() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void requestIgnoreBatteryOptimizations() {
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception ignored) {}
+        }
     }
 
     private void requestStorageAccess() {

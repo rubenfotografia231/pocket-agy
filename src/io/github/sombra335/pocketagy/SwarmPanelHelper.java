@@ -142,9 +142,16 @@ public class SwarmPanelHelper {
         actionRow.addView(injectSwarmBtn, b1Lp);
 
         runHeadlessBtn = makeAccentBtn("Run Headless CLI", "#14141C", "#E2E8F0");
-        runHeadlessBtn.setOnClickListener(v -> runHeadlessSwarm());
+        runHeadlessBtn.setOnClickListener(v -> runHeadlessSwarm(false));
         actionRow.addView(runHeadlessBtn, new LinearLayout.LayoutParams(0, dp(40), 1f));
         launchCard.addView(actionRow);
+
+        Button resumeLastBtn = makeAccentBtn("↻ Resume Last Session (agy --continue)", "#0E1726", "#93C5FD");
+        resumeLastBtn.setOnClickListener(v -> runHeadlessSwarm(true));
+        LinearLayout.LayoutParams rlLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+        rlLp.topMargin = dp(8);
+        launchCard.addView(resumeLastBtn, rlLp);
 
         streamOutputView = new TextView(activity);
         streamOutputView.setTextColor(Color.parseColor("#34D399"));
@@ -222,14 +229,17 @@ public class SwarmPanelHelper {
         refreshConversations();
     }
 
-    private void runHeadlessSwarm() {
+    private void runHeadlessSwarm(final boolean continueLast) {
         String obj = objectiveInput.getText().toString().trim();
-        if (obj.isEmpty()) {
+        if (obj.isEmpty() && !continueLast) {
             Toast.makeText(activity, "Enter a task or swarm goal first.", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (obj.isEmpty()) {
+            obj = "Summarize where we left off and continue the next step.";
+        }
         if (!EngineManager.isEngineInstalled(activity)) {
-            Toast.makeText(activity, "Install the Engine first.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity, "Install the Native Engine first.", Toast.LENGTH_SHORT).show();
             return;
         }
         if (activeSwarmProc != null && activeSwarmProc.isAlive()) {
@@ -239,17 +249,18 @@ public class SwarmPanelHelper {
             return;
         }
 
+        final String flags = continueLast ? "--continue -p --mode accept-edits" : "-p --mode accept-edits";
         streamOutputView.setVisibility(View.VISIBLE);
-        streamOutputView.setText("$ agy -p \"" + obj + "\"\nRunning...\n");
+        streamOutputView.setText("$ agy " + flags + " \"" + obj + "\"\nRunning...\n");
         runHeadlessBtn.setText("Stop Run");
 
         final String escaped = obj.replace("'", "'\"'\"'");
         new Thread(() -> {
             StringBuilder buf = new StringBuilder();
             try {
-                Process p = EngineManager.createProotProcess(
+                Process p = EngineManager.createNativeProcess(
                     activity,
-                    "agy -p --mode accept-edits '" + escaped + "'"
+                    "agy " + flags + " '" + escaped + "'"
                 ).start();
                 activeSwarmProc = p;
                 try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {

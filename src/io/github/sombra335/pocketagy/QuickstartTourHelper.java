@@ -22,9 +22,9 @@ public class QuickstartTourHelper {
 
     private static final String[][] STEPS = new String[][] {
         {
-            "1 / 4 · Local Desktop Hub",
-            "Desktop Antigravity — Right on Your Phone",
-            "Pocket AGY v2.0 runs the full local Antigravity Web Hub directly inside your phone's ARM64 Ubuntu engine (127.0.0.1:4400) for zero-lag streaming, artifacts, slash commands, and multi-agent views.\n\n• Switch anytime between Local Hub and Cloud (antigravity.google.com) in the top bar.\n• Keep PC Remote Access enabled to control your phone from your laptop too."
+            "1 / 4 · Bare-Metal Native Engine",
+            "Desktop Antigravity — 100% Native on Android",
+            "Pocket AGY v2.0 runs Google's official Android ARM64 native binary directly on bare metal (zero Ubuntu, zero proot, zero Termux) and boots the full local Antigravity Web Hub (127.0.0.1:4400) for zero-lag streaming, artifacts, and multi-agent views.\n\n• Switch anytime between Local Hub and Cloud (antigravity.google.com) in the top bar.\n• Auto-heal watchdog + battery exemption keep your local agent rock-solid."
         },
         {
             "2 / 4 · Safe Touch & Glowing Control Frame",

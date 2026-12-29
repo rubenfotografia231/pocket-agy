@@ -2,7 +2,7 @@
 
 # Pocket AGY
 
-**Desktop-grade local ARM64 Antigravity Hub, Multi-Agent Swarms, Terminal Runner & Zero-PC Phone/DeX Control for Android.**
+**Bare-metal Native Android ARM64 Antigravity Desktop Hub, Multi-Agent Swarms, Terminal Runner, In-App Auto-Updater & Zero-PC Phone/DeX Control.**
 
 [![Version](https://img.shields.io/badge/version-2.0.0-8B5CF6?style=for-the-badge)](https://github.com/sombra335/pocket-agy/releases)
 [![Platform](https://img.shields.io/badge/Android-8.0%2B%20ARM64-10B981?style=for-the-badge&logo=android&logoColor=white)](https://github.com/sombra335/pocket-agy)
@@ -33,9 +33,11 @@ Captured directly on a Samsung Galaxy S24 Ultra running **Pocket AGY v2.0.0**:
 
 ## What's New in v2.0
 
-- **Local Desktop Hub (`agy --hub`)**: Boots the full Antigravity Desktop Web Hub directly on `127.0.0.1:4400` inside your phone's ARM64 Ubuntu engine for zero-latency streaming, artifacts, and desktop-class UI — with a 1-tap switcher to Cloud (`antigravity.google.com`) and optional background PC Remote Access.
-- **Native Swarms & Agent View Panel**: Launch `/teamwork` multi-agent swarms, `/goal` autonomous runners, `/plan` architects, `/boost` deep verifiers, or headless CLI runs (`agy -p`) directly from a sleek Synapse Dark modal sheet, alongside live local conversation inspection.
-- **Built-in ARM64 Command Runner (`>_`)**: Run `bash`, `git`, `python3`, `adb`, `agy`, `pocket-tap-text`, and `pocket-type` directly inside `proot` with live streaming output, quick-action chips, copy/clear/kill controls, and hardware arrow-key history on DeX.
+- **100% Bare-Metal Native Android ARM64 Engine (Zero Ubuntu, Zero `proot`)**: Downloads & SHA-512 verifies Google's official Android Bionic ARM64 `agy` binary directly alongside native Bionic ARM64 `adb` v34.0.0 — executing natively via `/system/bin/linker64` with **zero `proot` ptrace overhead, zero `apt-get` freezes, ~10× faster startup**, and seamless OAuth token migration from v1.x.
+- **Local Desktop Hub (`agy --hub`) + Auto-Heal Watchdog**: Boots the full Antigravity Desktop Web Hub directly on `127.0.0.1:4400` for zero-latency streaming, artifacts, and desktop-class UI — with a 1-tap Cloud switcher, optional background PC Remote Access, and an **auto-heal watchdog** + **1-tap Android Battery Exemption** so the host never drops or gets killed in the background.
+- **Native Swarms, Agent View & Session Recovery**: Launch `/teamwork` multi-agent swarms, `/goal` autonomous runners, `/plan` architects, `/boost` verifiers, headless CLI runs, or **1-tap `agy --continue` session recovery** directly from a sleek Synapse Dark modal sheet.
+- **Built-in ARM64 Command Runner (`>_`)**: Run native `agy`, `adb`, `/system/bin/sh`, `toybox`, `pocket-tap-text`, and `pocket-type` directly on bare metal with live streaming output, quick-action chips, copy/clear/kill controls, and hardware arrow-key history on DeX.
+- **In-App GitHub Releases Auto-Updater**: Automatically checks GitHub Releases every 12h (or manually in Settings), displays release notes & APK size, downloads with progress, and installs directly via Android's native `PackageInstaller` Session API.
 - **Touch & Overlay Control System Overhaul**:
   - **Auto-Suspend Before Capture**: Suspends the overlay and 60fps animators right before `screencap` and `uiautomator dump`, preventing `waitForIdle()` hangs and keeping screenshots 100% clean.
   - **Auto Touch-Passthrough**: Briefly makes the floating Stop pill touch-transparent during `adb shell input tap/swipe` so the agent can never accidentally tap its own Stop button.
@@ -53,8 +55,8 @@ Captured directly on a Samsung Galaxy S24 Ultra running **Pocket AGY v2.0.0**:
 flowchart LR
     UI["Phone Dock / Samsung DeX Rail<br/>(Native Android UI + Keyboard Shortcuts)"]
     WV["Optimized WebView Workspace<br/>(Local Hub :4400 or Cloud)"]
-    SV["DaemonService<br/>(Foreground Host + Overlay HTTP :18765)"]
-    PR["Ubuntu 24.04 ARM64 proot<br/>(agy, git, adb, pocket-tap-text, pocket-type)"]
+    SV["DaemonService + Auto-Heal Watchdog<br/>(Foreground Host + Overlay HTTP :18765)"]
+    PR["Bare-Metal Android ARM64 Runtime<br/>(Official Bionic agy, native adb v34, sh, helpers)"]
     ADB["Local Self-ADB (127.0.0.1:5555)<br/>(Auto-Suspend Capture + Allowlist)"]
     OV["ControlOverlayManager<br/>(Per-Display DPI Border + Safe Stop Pill)"]
 
@@ -62,7 +64,7 @@ flowchart LR
     UI --> SV
     SV --> PR
     PR -->|"agy --hub :4400"| WV
-    PR -->|"Wrapped adb + 6 Skills"| ADB
+    PR -->|"Wrapped native adb + 6 Skills"| ADB
     ADB -->|"Suspend / Touch-Pause / White Flash"| OV
 ```
 
@@ -83,7 +85,7 @@ flowchart LR
 ## 2-Minute Zero-PC Quickstart
 
 1. **Install APK**: Download **`pocket-agy-v2.0.0-arm64.apk`** from [**Releases**](https://github.com/sombra335/pocket-agy/releases/latest) and install it on any ARM64 Android 8.0+ device.
-2. **Install Engine**: Open **Pocket AGY** and tap **Install Engine** (~35 MB download — installs Ubuntu 24.04 ARM64, `git`, `adb`, `agy`, helpers, and 6 Android Skills).
+2. **Install Native Engine (~15s)**: Open **Pocket AGY** and tap **Install Engine** — downloads & SHA-512 verifies Google's official Android ARM64 `agy` binary + native `adb` v34.0.0 + 6 Android Skills directly on bare metal (zero Ubuntu, zero `proot`, zero `apt-get`).
 3. **Sign In**: Tap **Sign in with Google**, choose your account in the browser, and paste the authorization code to verify.
 4. **Launch Desktop Hub**: Tap **Launch Desktop Hub Workspace** — your local Antigravity Hub boots on `127.0.0.1:4400`.
 

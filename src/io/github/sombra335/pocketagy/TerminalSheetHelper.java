@@ -105,7 +105,7 @@ public class TerminalSheetHelper {
         Button clearBtn = makeHeaderBtn("Clear");
         clearBtn.setOnClickListener(v -> {
             transcript.setLength(0);
-            consoleView.setText("Pocket AGY ARM64 Ubuntu shell ready. Type any command below.\n");
+            consoleView.setText("Pocket AGY Native Android ARM64 shell ready. Type any command below.\n");
         });
         header.addView(clearBtn);
 
@@ -122,12 +122,12 @@ public class TerminalSheetHelper {
         chipRow.setPadding(0, 0, 0, dp(8));
 
         String[][] quickCmds = new String[][] {
+            { "agy version", "agy --version" },
             { "adb devices", "adb devices" },
-            { "agy status", "agy --version; ls -la /root/.gemini/config/skills" },
-            { "shared files", "ls -la /root/shared" },
+            { "skills", "ls -la \"$HOME/.gemini/config/skills\"" },
+            { "shared files", "ls -la /sdcard/PocketAGY" },
             { "battery", "adb shell dumpsys battery | grep -E 'level|status|temperature'" },
             { "DeX displays", "adb shell dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo'" },
-            { "disk & RAM", "free -h && df -h / /root/shared" },
             { "conversations", "agy conversations list" }
         };
         for (String[] pair : quickCmds) {
@@ -149,8 +149,8 @@ public class TerminalSheetHelper {
         consoleView.setTypeface(Typeface.MONOSPACE);
         consoleView.setTextIsSelectable(true);
         if (transcript.length() == 0) {
-            transcript.append("Pocket AGY ARM64 Ubuntu Shell (proot)\n")
-                      .append("Run bash, git, adb, agy, pocket-tap-text, or pocket-type.\n\n");
+            transcript.append("Pocket AGY Native ARM64 Android Shell (Zero proot)\n")
+                      .append("Run native agy, adb, sh, toybox, pocket-tap-text, or pocket-type.\n\n");
         }
         consoleView.setText(transcript.toString());
         consoleScroll.addView(consoleView);
