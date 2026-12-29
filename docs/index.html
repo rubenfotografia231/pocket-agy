@@ -180,6 +180,49 @@
       gap: 20px;
     }
 
+    /* Screenshots Gallery */
+    .showcase-hero {
+      width: 100%;
+      border-radius: 20px;
+      border: 1px solid var(--border-glass);
+      box-shadow: 0 24px 70px -24px rgba(139, 92, 246, 0.45);
+      display: block;
+      margin-bottom: 24px;
+    }
+
+    .showcase-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+      align-items: start;
+    }
+
+    .showcase-card {
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border-glass);
+      border-radius: 20px;
+      padding: 12px;
+      text-align: center;
+    }
+
+    .showcase-card img {
+      width: 100%;
+      border-radius: 14px;
+      display: block;
+    }
+
+    .showcase-caption {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 10px;
+    }
+
+    @media (max-width: 760px) {
+      .showcase-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
     .nav-links a {
       font-size: 12px;
       text-transform: uppercase;
@@ -775,11 +818,11 @@
       <span class="nav-brand-text">Pocket AGY</span>
     </a>
     <div class="nav-links">
+      <a href="#gallery">Screenshots</a>
       <a href="#features">Features</a>
-      <a href="#setup">Setup</a>
-      <a href="#releases">Releases</a>
+      <a href="#setup">Quickstart</a>
     </div>
-    <a href="https://github.com/sombra335/pocket-agy/releases/latest" class="nav-cta">Download APK</a>
+    <a href="https://github.com/sombra335/pocket-agy/releases/latest" class="nav-cta" id="nav-download-btn">Download APK</a>
   </nav>
 
   <main>
@@ -795,10 +838,10 @@
         Pocket AGY v2.0 runs Google's official bare-metal Android ARM64 binary directly on-device (zero Ubuntu, zero proot, zero Termux) — powering the local Antigravity Desktop Hub (127.0.0.1:4400), /teamwork Swarms, Command Runner, In-App Auto-Updater, and safe Phone &amp; Samsung DeX control.
       </p>
       <div class="hero-actions stagger stagger-4">
-        <a href="https://github.com/sombra335/pocket-agy/releases/latest" class="shiny-btn-wrap">
-          <span class="shiny-btn-inner">Download v2.0.0 APK</span>
+        <a href="https://github.com/sombra335/pocket-agy/releases/latest" class="shiny-btn-wrap" id="hero-download-btn">
+          <span class="shiny-btn-inner" id="hero-download-label">Download v2.0.0 APK (ARM64)</span>
         </a>
-        <a href="#setup" class="hero-link">2-Minute Zero-PC Quickstart</a>
+        <a href="https://github.com/sombra335/pocket-agy" class="hero-link">View on GitHub</a>
       </div>
     </section>
 
@@ -822,6 +865,26 @@
         </div>
       </div>
       <button type="button" class="ticker-pause-btn font-mono" id="ticker-toggle">Pause</button>
+    </section>
+
+    <section class="section" id="gallery">
+      <p class="section-eyebrow font-mono">Live Captures · Samsung DeX &amp; Phone</p>
+      <h2 class="section-heading font-serif">Desktop power on DeX. Effortless ergonomics in your hand.</h2>
+      <img src="screenshots/dex-01-workspace.png" alt="Pocket AGY v2.0 Local Desktop Hub on Samsung DeX" class="showcase-hero" />
+      <div class="showcase-grid">
+        <div class="showcase-card">
+          <img src="screenshots/00-phone-workspace.png" alt="Pocket AGY v2.0 Live Hub on Phone" />
+          <p class="showcase-caption font-mono">Phone Hub · 5h/7d Quota &amp; Smart Paste</p>
+        </div>
+        <div class="showcase-card">
+          <img src="screenshots/06-overlay-frame.png" alt="Pocket AGY Glowing Control Overlay" />
+          <p class="showcase-caption font-mono">DPI-Calibrated Control Border + Stop Pill</p>
+        </div>
+        <div class="showcase-card">
+          <img src="screenshots/dex-02-terminal.png" alt="Pocket AGY Command Runner on Samsung DeX" />
+          <p class="showcase-caption font-mono">Native Bare-Metal Command Runner</p>
+        </div>
+      </div>
     </section>
 
     <section class="section" id="features">
@@ -990,6 +1053,23 @@
         }, { threshold: 0.12 });
         cards.forEach(function (card) { observer.observe(card); });
       }
+
+      // Dynamically wire direct APK download from latest GitHub Release
+      fetch('https://api.github.com/repos/sombra335/pocket-agy/releases/latest')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (rel) {
+          if (!rel || !rel.assets) return;
+          var apk = rel.assets.find(function (a) { return a.name && a.name.endsWith('.apk'); });
+          if (!apk || !apk.browser_download_url) return;
+          var heroBtn = document.getElementById('hero-download-btn');
+          var heroLabel = document.getElementById('hero-download-label');
+          var navBtn = document.getElementById('nav-download-btn');
+          var kb = apk.size ? ' · ' + Math.round(apk.size / 1024) + ' KB' : '';
+          if (heroBtn) heroBtn.href = apk.browser_download_url;
+          if (heroLabel) heroLabel.textContent = 'Download ' + rel.tag_name + ' APK' + kb;
+          if (navBtn) navBtn.href = apk.browser_download_url;
+        })
+        .catch(function () {});
     })();
   </script>
 </body>

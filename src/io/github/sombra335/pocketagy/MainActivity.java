@@ -13,6 +13,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -25,6 +26,7 @@ import android.os.Looper;
 import android.os.Message;
 import android.os.PowerManager;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
@@ -84,19 +86,18 @@ public class MainActivity extends Activity {
     private LinearLayout workspaceView;
     private ScrollView onboardingView;
     private LinearLayout settingsView;
-    private WebView webView;
+    private PocketWebView webView;
     private LinearLayout hubLoadingOverlay;
     private TextView hubLoadingTitle;
     private TextView hubLoadingSub;
 
-    // Header & Adaptive Chrome (Clean single-row Top Bar + Phone Bottom Dock — no left sidebar clutter)
+    // Header & Adaptive Chrome (Clean single-row Top Bar + minimal Phone Bottom Bar — zero clutter)
     private TextView brandTitleText;
     private TextView devicePillBtn;
     private Button modeSwitchPillBtn;
     private TextView usagePillBtn;
     private Button pasteHeaderBtn;
     private Button filesHeaderBtn;
-    private Button swarmsHeaderBtn;
     private Button termHeaderBtn;
     private Button reloadHeaderBtn;
     private Button settingsHeaderBtn;
@@ -474,21 +475,21 @@ public class MainActivity extends Activity {
         View spacer = new View(this);
         bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        // Clipboard Image/Text Paste button (top bar on both Phone and DeX)
+        // Smart Clipboard Paste button (tap: auto image/latest-screenshot/text; long-press: force latest screenshot)
         pasteHeaderBtn = makeHeaderBtn("📋");
-        pasteHeaderBtn.setOnClickListener(v -> pasteLatestFromClipboard());
+        pasteHeaderBtn.setOnClickListener(v -> pasteLatestFromClipboard(false));
+        pasteHeaderBtn.setOnLongClickListener(v -> {
+            pasteLatestFromClipboard(true);
+            return true;
+        });
         bar.addView(pasteHeaderBtn);
 
-        // Shared Files button on top bar (replaces old left sidebar entry)
+        // Shared Files button on top bar
         filesHeaderBtn = makeHeaderBtn("📁");
         filesHeaderBtn.setOnClickListener(v -> openSharedFolder());
         bar.addView(filesHeaderBtn);
 
-        // DeX-only compact top actions (on Phone these live in the thumb-zone bottom dock)
-        swarmsHeaderBtn = makeHeaderBtn("🐝");
-        swarmsHeaderBtn.setOnClickListener(v -> swarmPanel.show());
-        bar.addView(swarmsHeaderBtn);
-
+        // DeX compact top actions (on Phone these live in the minimal 3-button bottom bar)
         termHeaderBtn = makeHeaderBtn(">_");
         termHeaderBtn.setOnClickListener(v -> terminalSheet.show());
         bar.addView(termHeaderBtn);
@@ -517,9 +518,16 @@ public class MainActivity extends Activity {
         workspaceView.addView(divider, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
-        // Full-width WebView Workspace (no excessive left side panel!)
+        // Full-width Rich-Content WebView Workspace (supports Android keyboard image paste + Ctrl+V)
         FrameLayout webContainer = new FrameLayout(this);
-        webView = new WebView(this);
+        webView = new PocketWebView(this);
+        webView.setOnCommitImageListener((uri, mime, info) ->
+            pasteImageUriToWebView(uri, mime, "keyboard", () -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1 && info != null) {
+                    try { info.releasePermission(); } catch (Exception ignored) {}
+                }
+            })
+        );
         configureWebView(webView);
         webContainer.addView(webView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -591,9 +599,8 @@ public class MainActivity extends Activity {
         dock.setPadding(dp(8), dp(6), dp(8), dp(8));
         dock.setGravity(Gravity.CENTER_VERTICAL);
 
-        dock.addView(makeDockBtn("🐝 Swarms", v -> swarmPanel.show()), chipLp(true));
-        dock.addView(makeDockBtn(">_ Term", v -> terminalSheet.show()), chipLp(true));
-        dock.addView(makeDockBtn("⌘ Cmds", v -> showQuickCommandsDialog()), chipLp(true));
+        dock.addView(makeDockBtn(">_ Terminal", v -> terminalSheet.show()), chipLp(true));
+        dock.addView(makeDockBtn("⌘ Commands", v -> showQuickCommandsDialog()), chipLp(true));
         dock.addView(makeDockBtn("↻ Reload", v -> {
             if (webView != null) webView.reload();
         }), chipLp(false));
@@ -665,103 +672,258 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Pastes the latest Android clipboard item (IMAGE or TEXT) directly into the active workspace composer.
-     * Supports screenshots, Samsung Clipboard images, Gallery copies, and plain text.
+     * Smart Android Clipboard + Latest Screenshot Paste (works with Ctrl+V, top Paste button, and long-press).
+     *
+     * Priority:
+     * 1. If forceScreenshot is true -> immediately paste newest screenshot from DCIM/Pictures/MediaStore.
+     * 2. If ClipboardManager primary clip contains an image/* URI -> paste that image.
+     * 3. Compare newest screenshot timestamp (within last 2 min) against ClipboardManager clip timestamp:
+     *    on Samsung One UI, hardware screenshots save to DCIM/Screenshots without replacing plain text
+     *    in ClipboardManager, so if a screenshot is NEWER than the last copied text, paste the screenshot!
+     * 4. Otherwise paste clipboard text cleanly.
      */
-    private void pasteLatestFromClipboard() {
+    private boolean trySmartCtrlVPaste() {
+        if (workspaceView == null || workspaceView.getVisibility() != View.VISIBLE) return false;
         try {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm == null || !cm.hasPrimaryClip()) {
-                Toast.makeText(this, "Android clipboard is empty", Toast.LENGTH_SHORT).show();
+            ClipData clip = (cm != null && cm.hasPrimaryClip()) ? cm.getPrimaryClip() : null;
+            if (clip != null && clip.getItemCount() > 0) {
+                Uri uri = clip.getItemAt(0).getUri();
+                if (uri != null) {
+                    String mime = getContentResolver().getType(uri);
+                    if (mime != null && mime.startsWith("image/")) {
+                        pasteImageUriToWebView(uri, mime, "clipboard", null);
+                        return true;
+                    }
+                }
+            }
+            long clipTs = getClipTimestampMs(clip);
+            RecentImage recentShot = findLatestScreenshot();
+            long now = System.currentTimeMillis();
+            if (recentShot != null && (now - recentShot.modifiedMs) <= 120_000L && recentShot.modifiedMs > clipTs) {
+                pasteRecentImageToWebView(recentShot);
+                return true;
+            }
+        } catch (Exception ignored) {}
+        // Plain text -> let WebView handle native Ctrl+V smoothly (zero cursor flicker!)
+        return false;
+    }
+
+    private void pasteLatestFromClipboard(boolean forceScreenshot) {
+        try {
+            if (forceScreenshot) {
+                RecentImage shot = findLatestScreenshot();
+                if (shot != null) {
+                    pasteRecentImageToWebView(shot);
+                } else {
+                    Toast.makeText(this, "No recent screenshot found (grant Storage access in Settings)", Toast.LENGTH_SHORT).show();
+                }
                 return;
             }
-            ClipData clip = cm.getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) {
-                Toast.makeText(this, "Android clipboard is empty", Toast.LENGTH_SHORT).show();
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData clip = (cm != null && cm.hasPrimaryClip()) ? cm.getPrimaryClip() : null;
+            if (clip != null && clip.getItemCount() > 0) {
+                Uri uri = clip.getItemAt(0).getUri();
+                if (uri != null) {
+                    String mime = getContentResolver().getType(uri);
+                    if (mime != null && mime.startsWith("image/")) {
+                        pasteImageUriToWebView(uri, mime, "clipboard", null);
+                        return;
+                    }
+                }
+            }
+            long clipTs = getClipTimestampMs(clip);
+            RecentImage recentShot = findLatestScreenshot();
+            long now = System.currentTimeMillis();
+            if (recentShot != null && (now - recentShot.modifiedMs) <= 120_000L && recentShot.modifiedMs > clipTs) {
+                pasteRecentImageToWebView(recentShot);
                 return;
             }
-            ClipData.Item item = clip.getItemAt(0);
-            Uri uri = item.getUri();
-            if (uri != null) {
-                String mime = getContentResolver().getType(uri);
-                if (mime != null && mime.startsWith("image/")) {
-                    pasteImageUriToWebView(uri, mime);
+            if (clip != null && clip.getItemCount() > 0) {
+                CharSequence txt = clip.getItemAt(0).coerceToText(this);
+                if (txt != null && txt.length() > 0) {
+                    injectPromptIntoWebView(txt.toString());
                     return;
                 }
             }
-            CharSequence txt = item.coerceToText(this);
-            if (txt != null && txt.length() > 0) {
-                injectPromptIntoWebView(txt.toString());
-            } else {
-                Toast.makeText(this, "No pasteable image or text found in clipboard", Toast.LENGTH_SHORT).show();
+            if (recentShot != null) {
+                pasteRecentImageToWebView(recentShot);
+                return;
             }
+            Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
-            Toast.makeText(this, "Clipboard paste failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Paste failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
 
-    private void pasteImageUriToWebView(final Uri uri, final String mime) {
-        Toast.makeText(this, "Pasting image from clipboard…", Toast.LENGTH_SHORT).show();
+    private long getClipTimestampMs(ClipData clip) {
+        if (clip == null || clip.getDescription() == null) return 0L;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return clip.getDescription().getTimestamp();
+        }
+        return 0L;
+    }
+
+    private static class RecentImage {
+        final File file;
+        final Uri uri;
+        final String name;
+        final String mime;
+        final long modifiedMs;
+        RecentImage(File file, Uri uri, String name, String mime, long modifiedMs) {
+            this.file = file;
+            this.uri = uri;
+            this.name = name;
+            this.mime = mime;
+            this.modifiedMs = modifiedMs;
+        }
+    }
+
+    private RecentImage findLatestScreenshot() {
+        RecentImage best = null;
+        // 1. Direct filesystem scan of Samsung/Android screenshot folders (fast & works with All Files Access)
+        File ext = Environment.getExternalStorageDirectory();
+        File[] dirs = new File[] {
+            new File(ext, "DCIM/Screenshots"),
+            new File(ext, "Pictures/Screenshots")
+        };
+        for (File dir : dirs) {
+            if (!dir.exists() || !dir.isDirectory()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (!f.isFile() || f.length() < 100) continue;
+                String lower = f.getName().toLowerCase(java.util.Locale.US);
+                if (!(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp"))) continue;
+                long mod = f.lastModified();
+                if (best == null || mod > best.modifiedMs) {
+                    String mime = lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? "image/jpeg"
+                        : (lower.endsWith(".webp") ? "image/webp" : "image/png");
+                    best = new RecentImage(f, null, f.getName(), mime, mod);
+                }
+            }
+        }
+        // 2. MediaStore fallback (works even without MANAGE_EXTERNAL_STORAGE when READ_MEDIA_IMAGES is granted)
+        try {
+            String[] proj = new String[] {
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.MIME_TYPE,
+                MediaStore.Images.Media.DATE_ADDED
+            };
+            String sel = MediaStore.Images.Media.DISPLAY_NAME + " LIKE ? OR " + MediaStore.Images.Media.BUCKET_DISPLAY_NAME + " LIKE ?";
+            String[] args = new String[] { "%Screenshot%", "%Screenshot%" };
+            try (Cursor c = getContentResolver().query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    proj, sel, args,
+                    MediaStore.Images.Media.DATE_ADDED + " DESC")) {
+                if (c != null && c.moveToFirst()) {
+                    long id = c.getLong(0);
+                    String name = c.getString(1);
+                    String mime = c.getString(2);
+                    long addedMs = c.getLong(3) * 1000L;
+                    if (best == null || addedMs > best.modifiedMs) {
+                        Uri u = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, String.valueOf(id));
+                        best = new RecentImage(null, u, name != null ? name : "screenshot.png", mime != null ? mime : "image/png", addedMs);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return best;
+    }
+
+    private void pasteRecentImageToWebView(final RecentImage img) {
+        if (img.file != null) {
+            Toast.makeText(this, "Pasting latest screenshot…", Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                try {
+                    byte[] bytes = readAllBytes(new FileInputStream(img.file), 14 * 1024 * 1024);
+                    injectImageBytesToWebView(bytes, img.mime, img.name);
+                } catch (Exception e) {
+                    handler.post(() -> Toast.makeText(this, "Screenshot paste error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            }).start();
+        } else if (img.uri != null) {
+            pasteImageUriToWebView(img.uri, img.mime, "screenshot", null);
+        }
+    }
+
+    private void pasteImageUriToWebView(final Uri uri, final String mime, final String sourceLabel, final Runnable onDone) {
+        Toast.makeText(this, "Pasting image from " + sourceLabel + "…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             try {
                 byte[] bytes;
-                try (InputStream in = getContentResolver().openInputStream(uri);
-                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                    if (in == null) throw new RuntimeException("Cannot read image URI");
-                    byte[] buf = new byte[16384];
-                    int n;
-                    while ((n = in.read(buf)) != -1) {
-                        out.write(buf, 0, n);
-                        if (out.size() > 12 * 1024 * 1024) throw new RuntimeException("Image > 12 MB");
-                    }
-                    bytes = out.toByteArray();
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new RuntimeException("Cannot open image stream");
+                    bytes = readAllBytes(in, 14 * 1024 * 1024);
                 }
-
-                // Also persist a copy to /sdcard/PocketAGY so agents can inspect it reliably
-                String ext = mime.contains("jpeg") || mime.contains("jpg") ? "jpg" : (mime.contains("webp") ? "webp" : "png");
-                String fileName = "clipboard_" + (System.currentTimeMillis() / 1000) + "." + ext;
-                EngineManager.ensureSharedStorageDir();
-                File savedFile = new File(EngineManager.getSharedStorageDir(), fileName);
-                try (FileOutputStream fos = new FileOutputStream(savedFile)) {
-                    fos.write(bytes);
-                } catch (Exception ignored) {}
-
-                final String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
-                final String js =
-                    "(function(b64, mime, fname){" +
-                    "  try {" +
-                    "    var bin = atob(b64);" +
-                    "    var arr = new Uint8Array(bin.length);" +
-                    "    for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);" +
-                    "    var file = new File([arr], fname, {type: mime});" +
-                    "    var dt = new DataTransfer();" +
-                    "    dt.items.add(file);" +
-                    "    var target = document.activeElement;" +
-                    "    if(!target || target===document.body){" +
-                    "      target = document.querySelector('textarea, [contenteditable=\"true\"], input[type=\"text\"]') || document.body;" +
-                    "    }" +
-                    "    target.focus && target.focus();" +
-                    "    var ev = new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:dt});" +
-                    "    target.dispatchEvent(ev);" +
-                    "    var fileInput = document.querySelector('input[type=\"file\"]');" +
-                    "    if(fileInput && (!ev.defaultPrevented)){" +
-                    "      fileInput.files = dt.files;" +
-                    "      fileInput.dispatchEvent(new Event('change', {bubbles:true}));" +
-                    "    }" +
-                    "    return 'ok';" +
-                    "  } catch(e){ return 'err:' + e.message; }" +
-                    "})(" + JSONObject.quote(b64) + "," + JSONObject.quote(mime) + "," + JSONObject.quote(fileName) + ");";
-
-                handler.post(() -> {
-                    if (webView != null) {
-                        webView.evaluateJavascript(js, res ->
-                            Toast.makeText(this, "Image pasted (+ saved to /sdcard/PocketAGY/" + fileName + ")", Toast.LENGTH_SHORT).show());
-                    }
-                });
+                String safeMime = (mime != null && mime.startsWith("image/")) ? mime : "image/png";
+                String ext = safeMime.contains("jpeg") || safeMime.contains("jpg") ? "jpg"
+                    : (safeMime.contains("webp") ? "webp" : (safeMime.contains("gif") ? "gif" : "png"));
+                String fileName = "paste_" + (System.currentTimeMillis() / 1000) + "." + ext;
+                injectImageBytesToWebView(bytes, safeMime, fileName);
             } catch (Exception e) {
                 handler.post(() -> Toast.makeText(this, "Image paste error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            } finally {
+                if (onDone != null) handler.post(onDone);
             }
         }).start();
+    }
+
+    private static byte[] readAllBytes(InputStream in, int maxBytes) throws Exception {
+        try (InputStream src = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = src.read(buf)) != -1) {
+                out.write(buf, 0, n);
+                if (out.size() > maxBytes) throw new RuntimeException("Image > " + (maxBytes / 1048576) + " MB");
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private void injectImageBytesToWebView(byte[] bytes, String mime, String fileName) {
+        EngineManager.ensureSharedStorageDir();
+        File savedFile = new File(EngineManager.getSharedStorageDir(), fileName);
+        try (FileOutputStream fos = new FileOutputStream(savedFile)) {
+            fos.write(bytes);
+        } catch (Exception ignored) {}
+
+        final String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+        final String js =
+            "(function(b64, mime, fname){" +
+            "  try {" +
+            "    var bin = atob(b64);" +
+            "    var arr = new Uint8Array(bin.length);" +
+            "    for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);" +
+            "    var file = new File([arr], fname, {type: mime});" +
+            "    var dt = new DataTransfer();" +
+            "    dt.items.add(file);" +
+            "    var target = document.activeElement;" +
+            "    if(!target || target===document.body){" +
+            "      target = document.querySelector('textarea, [contenteditable=\"true\"], input[type=\"text\"]') || document.body;" +
+            "    }" +
+            "    target.focus && target.focus();" +
+            "    var ev = new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:dt});" +
+            "    target.dispatchEvent(ev);" +
+            "    if(!ev.defaultPrevented){" +
+            "      var fileInputs = document.querySelectorAll('input[type=\"file\"]');" +
+            "      for(var k=0;k<fileInputs.length;k++){" +
+            "        try { fileInputs[k].files = dt.files; fileInputs[k].dispatchEvent(new Event('change', {bubbles:true})); break; } catch(_){}" +
+            "      }" +
+            "      var dropEv = new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:dt});" +
+            "      target.dispatchEvent(dropEv);" +
+            "    }" +
+            "    return 'ok';" +
+            "  } catch(e){ return 'err:' + e.message; }" +
+            "})(" + JSONObject.quote(b64) + "," + JSONObject.quote(mime) + "," + JSONObject.quote(fileName) + ");";
+
+        handler.post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(js, res ->
+                    Toast.makeText(this, "Pasted " + fileName, Toast.LENGTH_SHORT).show());
+            }
+        });
     }
 
     private Button makeDockBtn(String label, View.OnClickListener listener) {
@@ -1514,11 +1676,17 @@ public class MainActivity extends Activity {
                 if (settingsView != null && settingsView.getVisibility() == View.VISIBLE) { closeSettingsView(); return true; }
             }
             if (event.isCtrlPressed()) {
+                if (code == KeyEvent.KEYCODE_V) {
+                    if (event.isShiftPressed()) {
+                        pasteLatestFromClipboard(true);
+                        return true;
+                    }
+                    if (trySmartCtrlVPaste()) return true;
+                }
                 if (code == KeyEvent.KEYCODE_K) { showQuickCommandsDialog(); return true; }
                 if (code == KeyEvent.KEYCODE_M) { swarmPanel.show(); return true; }
                 if (code == KeyEvent.KEYCODE_T || code == KeyEvent.KEYCODE_GRAVE) { terminalSheet.show(); return true; }
                 if (code == KeyEvent.KEYCODE_R && webView != null) { webView.reload(); return true; }
-                if (code == KeyEvent.KEYCODE_V && event.isShiftPressed()) { pasteLatestFromClipboard(); return true; }
                 if (code == KeyEvent.KEYCODE_COMMA) {
                     if (settingsView.getVisibility() == View.VISIBLE) closeSettingsView();
                     else openSettingsView();
@@ -2478,8 +2646,7 @@ public class MainActivity extends Activity {
         if (phoneBottomDock != null) {
             phoneBottomDock.setVisibility(compact ? View.VISIBLE : View.GONE);
         }
-        // On compact phones, move Swarms / Terminal / Reload to bottom dock so top bar never clips
-        if (swarmsHeaderBtn != null) swarmsHeaderBtn.setVisibility(compact ? View.GONE : View.VISIBLE);
+        // On compact phones, move Terminal / Reload to minimal bottom bar so top bar stays clean & never clips
         if (termHeaderBtn != null) termHeaderBtn.setVisibility(compact ? View.GONE : View.VISIBLE);
         if (reloadHeaderBtn != null) reloadHeaderBtn.setVisibility(compact ? View.GONE : View.VISIBLE);
 
